@@ -149,6 +149,7 @@ create index if not exists ct_sale_edits_sale_id_idx on ct_sale_edits(sale_id);
 create or replace function ct_hash_password_trigger()
 returns trigger
 language plpgsql
+set search_path = public, extensions
 as $$
 begin
   if new.password is not null and new.password !~ '^\$2[aby]\$' then
@@ -266,7 +267,7 @@ create trigger ct_sales_sync_inventory
 -- 7.1 Sessions ------------------------------------------------------------
 
 create or replace function ct_new_session_token()
-returns text language sql volatile as $$
+returns text language sql volatile set search_path = public, extensions as $$
   select encode(gen_random_bytes(32), 'hex');
 $$;
 
@@ -274,7 +275,7 @@ create or replace function rep_login(p_rep_id text, p_password text)
 returns json
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_rep ct_reps%rowtype;
@@ -308,7 +309,7 @@ create or replace function coord_login(p_coordinator_id text, p_password text)
 returns json
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_coord ct_coordinators%rowtype;
@@ -342,7 +343,7 @@ create or replace function ct_session_actor(p_token text, p_type text)
 returns table(actor_id uuid, actor_ref_id text, actor_name text)
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 begin
   update ct_sessions set last_used_at = now()
@@ -364,13 +365,13 @@ end;
 $$;
 
 create or replace function rep_logout(p_session_token text)
-returns void language sql security definer set search_path = public as $$
+returns void language sql security definer set search_path = public, extensions as $$
   delete from ct_sessions where token_hash = encode(digest(p_session_token,'sha256'),'hex');
 $$;
 grant execute on function rep_logout(text) to anon, authenticated;
 
 create or replace function coord_logout(p_session_token text)
-returns void language sql security definer set search_path = public as $$
+returns void language sql security definer set search_path = public, extensions as $$
   delete from ct_sessions where token_hash = encode(digest(p_session_token,'sha256'),'hex');
 $$;
 grant execute on function coord_logout(text) to anon, authenticated;
@@ -379,7 +380,7 @@ create or replace function rep_change_password(p_session_token text, p_current_p
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_actor record;
@@ -402,7 +403,7 @@ create or replace function coord_change_password(p_session_token text, p_current
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_actor record;
