@@ -15,6 +15,17 @@ const api = async (method, table, body=null, query='') => {
   const t = await res.text(); return t ? JSON.parse(t) : [];
 };
 
+// All sale mutation and rep/coordinator-scoped reads go through Postgres
+// RPCs (see supabase/migration_sales_refunds_inventory.sql) instead of
+// direct table access — the frontend never mutates totals directly, and
+// ct_sales itself is no longer readable via plain REST at all.
+const rpc = async (fn, params={}) => {
+  const url = `${SUPABASE_URL}/rest/v1/rpc/${fn}`;
+  const res = await fetch(url, { method:'POST', headers:H, body: JSON.stringify(params) });
+  if (!res.ok) { const e = await res.text(); let msg=e; try{msg=JSON.parse(e).message||e;}catch{} throw new Error(msg); }
+  const t = await res.text(); return t ? JSON.parse(t) : null;
+};
+
 // ─── MAPPERS ─────────────────────────────────────────────────
 const cEvent = e => ({ id:e.id, name:e.name, date:e.date, venue:e.venue, promoterName:e.promoter_name, promoterPhone:e.promoter_phone, ticketPrice:Number(e.ticket_price||0), totalTickets:e.total_tickets, commissionRate:Number(e.commission_rate||0.10), status:e.status, amountPaidToPromoter:Number(e.amount_paid_to_promoter||0), createdAt:e.created_at });
 const sEvent = e => ({ ...(e.name&&{name:e.name}), ...(e.date&&{date:e.date}), ...(e.venue&&{venue:e.venue}), ...(e.promoterName!==undefined&&{promoter_name:e.promoterName}), ...(e.promoterPhone!==undefined&&{promoter_phone:e.promoterPhone}), ...(e.ticketPrice!==undefined&&{ticket_price:e.ticketPrice}), ...(e.totalTickets!==undefined&&{total_tickets:e.totalTickets}), ...(e.commissionRate!==undefined&&{commission_rate:e.commissionRate}), ...(e.status&&{status:e.status}), ...(e.amountPaidToPromoter!==undefined&&{amount_paid_to_promoter:e.amountPaidToPromoter}) });
@@ -23,7 +34,7 @@ const sCoord = c => ({ ...(c.coordinatorId&&{coordinator_id:c.coordinatorId}), .
 const cRep = r => ({ id:r.id, repId:r.rep_id, name:r.name, phone:r.phone, email:r.email, password:r.password, university:r.university, residentCommuter:r.resident_commuter, address:r.address, ceId:r.ce_id, status:r.status, mustChangePassword:r.must_change_password });
 const sRep = r => ({ ...(r.repId&&{rep_id:r.repId}), ...(r.name&&{name:r.name}), ...(r.phone!==undefined&&{phone:r.phone}), ...(r.email&&{email:r.email}), ...(r.password&&{password:r.password}), ...(r.university!==undefined&&{university:r.university}), ...(r.residentCommuter!==undefined&&{resident_commuter:r.residentCommuter}), ...(r.address!==undefined&&{address:r.address}), ...(r.ceId!==undefined&&{ce_id:r.ceId}), ...(r.status&&{status:r.status}), ...(r.mustChangePassword!==undefined&&{must_change_password:r.mustChangePassword}) });
 const cInv = i => ({ id:i.id, repId:i.rep_id, repName:i.rep_name, eventId:i.event_id, eventName:i.event_name, ticketTypeId:i.ticket_type_id, ticketTypeName:i.ticket_type_name, ticketPrice:Number(i.ticket_price||0), pointsPerTicket:i.points_per_ticket||10, ticketsAllocated:i.tickets_allocated, ticketsSold:i.tickets_sold, ticketsRemaining:i.tickets_allocated-i.tickets_sold, ticketsReturned:i.tickets_returned||0, cashCollected:Number(i.cash_collected||0), confirmed:i.confirmed, confirmedAt:i.confirmed_at, status:i.status });
-const cSale = s => ({ id:s.id, repId:s.rep_id, repName:s.rep_name, eventId:s.event_id, eventName:s.event_name, ticketTypeId:s.ticket_type_id, ticketTypeName:s.ticket_type_name, quantitySold:s.quantity_sold, ticketPrice:Number(s.ticket_price||0), totalValue:Number(s.total_value||0), paymentMethod:s.payment_method, dateSold:s.date_sold, weekNumber:s.week_number, customerName:s.customer_name, customerPhone:s.customer_phone, customerEmail:s.customer_email });
+const cSale = s => ({ id:s.id, repId:s.rep_id, repName:s.rep_name, eventId:s.event_id, eventName:s.event_name, ticketTypeId:s.ticket_type_id, ticketTypeName:s.ticket_type_name, quantitySold:s.quantity_sold, ticketPrice:Number(s.ticket_price||0), totalValue:Number(s.total_value||0), paymentMethod:s.payment_method, dateSold:s.date_sold, weekNumber:s.week_number, customerName:s.customer_name, customerPhone:s.customer_phone, customerEmail:s.customer_email, repInventoryId:s.rep_inventory_id, status:s.status||'confirmed', editedAt:s.edited_at, editedBy:s.edited_by, refundRequestedAt:s.refund_requested_at, refundReason:s.refund_reason, refundedAt:s.refunded_at, refundReference:s.refund_reference, refundedBy:s.refunded_by, deleted:s.deleted, deletedAt:s.deleted_at, deletedBy:s.deleted_by });
 const cCE = c => ({ id:c.id, repId:c.rep_id, repName:c.rep_name, eventId:c.event_id, eventName:c.event_name, pointsPerTicket:c.points_per_ticket, ticketsSold:c.tickets_sold, pointsEarned:c.points_earned, status:c.status, paidAt:c.paid_at, paidBy:c.paid_by, ceId:c.ce_id });
 const cCC = c => ({ id:c.id, coordinatorId:c.coordinator_id, coordinatorName:c.coordinator_name, eventId:c.event_id, eventName:c.event_name, commissionRate:Number(c.commission_rate||0), revenueBase:Number(c.revenue_base||0), amountDue:Number(c.amount_due||0), status:c.status, paidAt:c.paid_at, paidBy:c.paid_by });
 const cReturn = r => ({ id:r.id, repId:r.rep_id, repName:r.rep_name, eventId:r.event_id, coordinatorId:r.coordinator_id, ticketsReturned:r.tickets_returned, returnedAt:r.returned_at, notes:r.notes, reassignedToRepId:r.reassigned_to_rep_id });
@@ -65,7 +76,8 @@ export const coordinatorsDB = {
   create: async data => { const r=await api('POST','ct_coordinators',sCoord(data)); return r[0]?cCoord(r[0]):null; },
   update: async (id,data) => { const r=await api('PATCH','ct_coordinators',sCoord(data),`?id=eq.${id}`); return r[0]?cCoord(r[0]):null; },
   delete: async id => api('DELETE','ct_coordinators',null,`?id=eq.${id}`),
-  changePassword: async (id,pw) => { const r=await api('PATCH','ct_coordinators',{password:pw,must_change_password:false},`?id=eq.${id}`); return r[0]?cCoord(r[0]):null; },
+  // Password changes go through authDB (rep_login/coord_login session RPCs)
+  // now, not a direct PATCH — see supabase/migration_sales_refunds_inventory.sql.
 };
 
 // ─── COORDINATOR EVENTS ───────────────────────────────────────
@@ -84,17 +96,11 @@ export const repsDB = {
   create: async data => { const r=await api('POST','ct_reps',sRep(data)); return r[0]?cRep(r[0]):null; },
   update: async (id,data) => { const r=await api('PATCH','ct_reps',sRep(data),`?id=eq.${id}`); return r[0]?cRep(r[0]):null; },
   delete: async id => api('DELETE','ct_reps',null,`?id=eq.${id}`),
-  changeRepId: async (dbId, oldRepId, newRepId) => {
-    // Update the rep record itself (repId + ceId together)
-    await api('PATCH','ct_reps',{rep_id:newRepId,ce_id:newRepId},`?id=eq.${dbId}`);
-    // Cascade to every table that stores rep_id as plain text
-    await api('PATCH','ct_rep_inventory',{rep_id:newRepId},`?rep_id=eq.${oldRepId}`);
-    await api('PATCH','ct_sales',{rep_id:newRepId},`?rep_id=eq.${oldRepId}`);
-    await api('PATCH','ct_ce_points',{rep_id:newRepId},`?rep_id=eq.${oldRepId}`);
-    await api('PATCH','ct_return_inventory',{rep_id:newRepId},`?rep_id=eq.${oldRepId}`);
-    return true;
-  },
-  changePassword: async (id,pw) => { const r=await api('PATCH','ct_reps',{password:pw,must_change_password:false},`?id=eq.${id}`); return r[0]?cRep(r[0]):null; },
+  // Cascades across ct_rep_inventory/ct_sales/ct_ce_points/ct_return_inventory
+  // atomically server-side — ct_sales is no longer directly PATCH-able.
+  changeRepId: async (dbId, oldRepId, newRepId) => rpc('admin_change_rep_id',{p_rep_db_id:dbId,p_old_rep_id:oldRepId,p_new_rep_id:newRepId}),
+  // Password changes go through authDB (rep_login session RPCs) now, not
+  // a direct PATCH — see supabase/migration_sales_refunds_inventory.sql.
 };
 
 // ─── REP TICKET INVENTORY ─────────────────────────────────────
@@ -106,12 +112,6 @@ export const inventoryDB = {
   getActiveForRep: async repId => (await api('GET','ct_rep_inventory',null,`?rep_id=eq.${repId}&confirmed=eq.true&status=eq.Active`)).map(cInv),
   create: async data => { const r=await api('POST','ct_rep_inventory',{rep_id:data.repId,rep_name:data.repName,event_id:data.eventId,event_name:data.eventName,ticket_type_id:data.ticketTypeId||null,ticket_type_name:data.ticketTypeName||null,ticket_price:data.ticketPrice||0,points_per_ticket:data.pointsPerTicket||10,tickets_allocated:data.ticketsAllocated,tickets_sold:0,tickets_returned:0,cash_collected:0,confirmed:false,status:'Active'}); return r[0]?cInv(r[0]):null; },
   confirm: async id => { const r=await api('PATCH','ct_rep_inventory',{confirmed:true,confirmed_at:new Date().toISOString()},`?id=eq.${id}`); return r[0]?cInv(r[0]):null; },
-  recordSale: async (id,qty,cash) => {
-    const inv=await api('GET','ct_rep_inventory',null,`?id=eq.${id}`);
-    if(!inv[0])return null;
-    const r=await api('PATCH','ct_rep_inventory',{tickets_sold:inv[0].tickets_sold+qty,cash_collected:Number(inv[0].cash_collected)+cash},`?id=eq.${id}`);
-    return r[0]?cInv(r[0]):null;
-  },
   closeOutRep: async (id) => {
     const inv=await api('GET','ct_rep_inventory',null,`?id=eq.${id}`);
     if(!inv[0])return null;
@@ -141,48 +141,58 @@ export const inventoryDB = {
   },
 };
 
+// ─── AUTH (session-token based — see migration PART 7.1) ───────
+// A rep/coordinator session token is a bearer secret minted at login and
+// stored in sessionStorage by AuthProvider; it must be passed to every
+// rep/coordinator-scoped call below. Without a valid token, the database
+// itself refuses to return another rep's sales/customers — this is not
+// just a UI-level filter.
+export const authDB = {
+  repLogin: (repId,password) => rpc('rep_login',{p_rep_id:repId,p_password:password}),
+  coordLogin: (coordinatorId,password) => rpc('coord_login',{p_coordinator_id:coordinatorId,p_password:password}),
+  repLogout: token => rpc('rep_logout',{p_session_token:token}),
+  coordLogout: token => rpc('coord_logout',{p_session_token:token}),
+  repChangePassword: (token,current,next) => rpc('rep_change_password',{p_session_token:token,p_current_password:current,p_new_password:next}),
+  coordChangePassword: (token,current,next) => rpc('coord_change_password',{p_session_token:token,p_current_password:current,p_new_password:next}),
+  repSetPasswordFirstLogin: (token,next) => rpc('rep_set_password_first_login',{p_session_token:token,p_new_password:next}),
+  coordSetPasswordFirstLogin: (token,next) => rpc('coord_set_password_first_login',{p_session_token:token,p_new_password:next}),
+};
+
 // ─── TICKET SALES ─────────────────────────────────────────────
+// Every method here is a Postgres RPC — see
+// supabase/migration_sales_refunds_inventory.sql PART 7.3-7.5. ct_sales
+// itself is not readable or writable via plain REST any more.
 export const salesDB = {
-  getAll: async () => (await api('GET','ct_sales',null,'?deleted=neq.true&order=date_sold.desc')).map(cSale),
-  getByRep: async repId => (await api('GET','ct_sales',null,`?rep_id=eq.${repId}&deleted=neq.true&order=date_sold.desc`)).map(cSale),
-  getByEvent: async eventId => (await api('GET','ct_sales',null,`?event_id=eq.${eventId}&deleted=neq.true&order=date_sold.desc`)).map(cSale),
-  create: async data => {
-    const now=new Date();
-    const weekNum=Math.ceil(((now-new Date(now.getFullYear(),0,1))/86400000+1)/7);
-    const r=await api('POST','ct_sales',{rep_id:data.repId,rep_name:data.repName,event_id:data.eventId,event_name:data.eventName,ticket_type_id:data.ticketTypeId||null,ticket_type_name:data.ticketTypeName||null,quantity_sold:data.quantitySold,ticket_price:data.ticketPrice,total_value:data.totalValue,payment_method:data.paymentMethod,date_sold:now.toISOString(),week_number:weekNum,customer_name:data.customerName||null,customer_phone:data.customerPhone||null,customer_email:data.customerEmail||null});
-    if(r[0]){
-      await inventoryDB.recordSale(data.inventoryId,data.quantitySold,data.totalValue);
-      try{await coordCommissionsDB.updateRevenue(data.eventId);}catch(e){}
-      await cePointsDB.addSale(data.repId,data.eventId,data.eventName,data.quantitySold,data.pointsPerTicket,data.repName,data.ceId,data.ticketTypeId,data.ticketTypeName);
-    }
-    return r[0]?cSale(r[0]):null;
-  },
-  getDeleted: async () => (await api('GET','ct_sales',null,'?deleted=eq.true&order=deleted_at.desc')).map(s=>({...cSale(s),deletedAt:s.deleted_at,deletedBy:s.deleted_by})),
-  getDeletedByEvent: async eventId => (await api('GET','ct_sales',null,`?event_id=eq.${eventId}&deleted=eq.true&order=deleted_at.desc`)).map(s=>({...cSale(s),deletedAt:s.deleted_at,deletedBy:s.deleted_by})),
-  softDelete: async (id, deletedBy, repId, eventId, ticketTypeId, qty, totalValue, inventoryId) => {
-    // Soft delete the sale
-    await api('PATCH','ct_sales',{deleted:true,deleted_at:new Date().toISOString(),deleted_by:deletedBy},`?id=eq.${id}`);
-    // Restore inventory
-    if(inventoryId){
-      const inv=await api('GET','ct_rep_inventory',null,`?id=eq.${inventoryId}`);
-      if(inv[0]){
-        await api('PATCH','ct_rep_inventory',{
-          tickets_sold:Math.max(0,inv[0].tickets_sold-qty),
-          cash_collected:Math.max(0,Number(inv[0].cash_collected)-totalValue)
-        },`?id=eq.${inventoryId}`);
-      }
-    }
-    // Recalculate CE points
-    const q=ticketTypeId?`?rep_id=eq.${repId}&event_id=eq.${eventId}&ticket_type_id=eq.${ticketTypeId}`:`?rep_id=eq.${repId}&event_id=eq.${eventId}&ticket_type_id=is.null`;
-    const ce=await api('GET','ct_ce_points',null,q);
-    if(ce[0]){
-      const newSold=Math.max(0,ce[0].tickets_sold-qty);
-      await api('PATCH','ct_ce_points',{tickets_sold:newSold,points_earned:newSold*ce[0].points_per_ticket},`?id=eq.${ce[0].id}`);
-    }
-    // Restore overall product inventory not needed for tickets
-    try{if(eventId)await coordCommissionsDB.updateRevenue(eventId);}catch(e){}
-    return true;
-  },
+  // Admin views (admin has no session token today — see migration notes;
+  // this is the same access level admin already had via raw REST).
+  getAll: async () => (await rpc('get_all_sales_admin')).map(cSale),
+  getDeleted: async () => (await rpc('get_deleted_sales_admin')).map(cSale),
+
+  // Rep: only ever their own sales/customers, enforced by the database.
+  getByRep: async repToken => (await rpc('get_my_sales',{p_session_token:repToken})).map(cSale),
+  logSale: async (repToken,{repInventoryId,quantity,paymentMethod,customerName,customerPhone,customerEmail}) =>
+    rpc('log_sale',{p_session_token:repToken,p_rep_inventory_id:repInventoryId,p_quantity:quantity,p_payment_method:paymentMethod,p_customer_name:customerName||null,p_customer_phone:customerPhone||null,p_customer_email:customerEmail||null}),
+  editSale: async (repToken,saleId,{customerName,customerPhone,customerEmail,paymentMethod,repInventoryId,quantity,totalValue}={}) =>
+    rpc('edit_sale',{p_session_token:repToken,p_sale_id:saleId,p_customer_name:customerName??null,p_customer_phone:customerPhone??null,p_customer_email:customerEmail??null,p_payment_method:paymentMethod??null,p_rep_inventory_id:repInventoryId??null,p_quantity:quantity??null,p_total_value:totalValue??null}),
+  softDelete: async (repToken,saleId) => rpc('soft_delete_sale',{p_session_token:repToken,p_sale_id:saleId}),
+  requestRefund: async (repToken,saleId,reason) => rpc('request_refund',{p_session_token:repToken,p_sale_id:saleId,p_reason:reason||null}),
+
+  // Coordinator: only sales for events they're assigned to.
+  getForCoordinatorEvent: async (coordToken,eventId) => (await rpc('get_event_sales_for_coordinator',{p_session_token:coordToken,p_event_id:eventId})).map(cSale),
+
+  // Admin edit/delete — no session concept for admin today (see chat/SQL
+  // notes); same trust level admin already had, now at least audited.
+  editSaleAdmin: async (actorName,saleId,{customerName,customerPhone,customerEmail,paymentMethod,repInventoryId,quantity,totalValue}={}) =>
+    rpc('edit_sale_admin',{p_actor_name:actorName,p_sale_id:saleId,p_customer_name:customerName??null,p_customer_phone:customerPhone??null,p_customer_email:customerEmail??null,p_payment_method:paymentMethod??null,p_rep_inventory_id:repInventoryId??null,p_quantity:quantity??null,p_total_value:totalValue??null}),
+  softDeleteAdmin: async (actorName,saleId) => rpc('soft_delete_sale_admin',{p_actor_name:actorName,p_sale_id:saleId}),
+
+  // Refund / cancel — actorRole is 'admin' or 'coordinator'.
+  completeRefund: async (actorRole,{coordToken,actorName,saleId,refundReference,refundReason}) =>
+    rpc('complete_refund',{p_actor_role:actorRole,p_session_token:coordToken||null,p_actor_name:actorName||null,p_sale_id:saleId,p_refund_reference:refundReference,p_refund_reason:refundReason||null}),
+  cancelSale: async (actorRole,{coordToken,actorName,saleId,reason}) =>
+    rpc('cancel_sale',{p_actor_role:actorRole,p_session_token:coordToken||null,p_actor_name:actorName||null,p_sale_id:saleId,p_reason:reason||null}),
+
+  getSummary: async eventId => rpc('get_sales_summary',{p_event_id:eventId||null}),
 };
 
 // ─── CE POINTS ────────────────────────────────────────────────

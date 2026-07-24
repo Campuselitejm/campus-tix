@@ -1,5 +1,5 @@
 import React, { useState, useEffect, createContext, useContext, useCallback } from "react";
-import { eventsDB, coordinatorsDB, coordEventsDB, repsDB, inventoryDB, salesDB, cePointsDB, coordCommissionsDB, returnInventoryDB, ticketTypesDB, SUPABASE_URL, SUPABASE_ANON_KEY } from "./supabase.js";
+import { eventsDB, coordinatorsDB, coordEventsDB, repsDB, inventoryDB, salesDB, cePointsDB, coordCommissionsDB, returnInventoryDB, ticketTypesDB, authDB, SUPABASE_URL, SUPABASE_ANON_KEY } from "./supabase.js";
 
 // ─── ERROR BOUNDARY ──────────────────────────────────────────
 class ErrorBoundary extends React.Component {
@@ -40,9 +40,9 @@ function AuthProvider({children}){
   const[user,setUser]=useState(null);const[loading,setLoading]=useState(true);
   useEffect(()=>{try{const s=sessionStorage.getItem(SK);if(s)setUser(JSON.parse(s));}catch{}setLoading(false);},[]);
   const loginAdmin=(u,p)=>{if(u==="admin"&&p==="admin123"){const s={type:"admin",name:"Admin",id:"admin"};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);return{success:true};}return{success:false,message:"Invalid credentials."};};
-  const loginCoord=async(cid,pw)=>{try{const c=await coordinatorsDB.getByCoordinatorId(cid.toUpperCase());if(!c)return{success:false,message:"Coordinator ID not found."};if(c.status==="Inactive")return{success:false,message:"Account inactive."};if(c.password!==pw)return{success:false,message:"Incorrect password."};const s={type:"coordinator",name:c.name,id:c.id,coordinatorId:c.coordinatorId,mustChangePassword:c.mustChangePassword};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);return{success:true};}catch(e){return{success:false,message:"Error: "+e.message};}};
-  const loginRep=async(rid,pw)=>{try{const r=await repsDB.getByRepId(rid.toUpperCase());if(!r)return{success:false,message:"Rep ID not found."};if(r.status==="Inactive")return{success:false,message:"Account inactive."};if(r.password!==pw)return{success:false,message:"Incorrect password."};const s={type:"rep",name:r.name,id:r.id,repId:r.repId,ceId:r.ceId,mustChangePassword:r.mustChangePassword};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);return{success:true};}catch(e){return{success:false,message:"Error: "+e.message};}};
-  const logout=()=>{sessionStorage.removeItem(SK);setUser(null);};
+  const loginCoord=async(cid,pw)=>{try{const r=await authDB.coordLogin(cid.toUpperCase(),pw);const s={type:"coordinator",name:r.name,id:r.id,coordinatorId:r.coordinatorId,mustChangePassword:r.mustChangePassword,token:r.token};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);return{success:true};}catch(e){return{success:false,message:e.message};}};
+  const loginRep=async(rid,pw)=>{try{const r=await authDB.repLogin(rid.toUpperCase(),pw);const s={type:"rep",name:r.name,id:r.id,repId:r.repId,ceId:r.ceId,mustChangePassword:r.mustChangePassword,token:r.token};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);return{success:true};}catch(e){return{success:false,message:e.message};}};
+  const logout=()=>{if(user?.token){if(user.type==="rep")authDB.repLogout(user.token).catch(()=>{});if(user.type==="coordinator")authDB.coordLogout(user.token).catch(()=>{});}sessionStorage.removeItem(SK);setUser(null);};
   const updateSession=u=>{const s={...user,...u};sessionStorage.setItem(SK,JSON.stringify(s));setUser(s);};
   return <AuthCtx.Provider value={{user,loading,loginAdmin,loginCoord,loginRep,logout,updateSession}}>{children}</AuthCtx.Provider>;
 }
@@ -69,7 +69,7 @@ function ConfirmModal({isOpen,onClose,onConfirm,title,message,confirmLabel="Conf
 function StatCard({title,value,subtitle,icon,color,onClick,loading}){return <div className={`bg-white rounded-2xl shadow-sm border border-gray-100 p-4 ${onClick?"cursor-pointer hover:shadow-md transition-shadow":""}`} onClick={onClick}><div className="flex items-start justify-between"><div className="flex-1 min-w-0"><p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-1 truncate">{title}</p>{loading?<div className="h-6 w-20 bg-gray-100 rounded animate-pulse mt-1"/>:<p className="text-xl font-bold text-gray-900 leading-tight">{value}</p>}{subtitle&&<p className="text-xs text-gray-400 mt-0.5 truncate">{subtitle}</p>}</div>{icon&&<div className="w-9 h-9 rounded-xl flex items-center justify-center text-white text-base flex-shrink-0 ml-2" style={{background:color||NAVY}}>{icon}</div>}</div></div>;}
 
 // ─── CHANGE PASSWORD (forced first login) ─────────────────────
-function ChangePasswordScreen({dbId,userType,onDone}){
+function ChangePasswordScreen({token,userType,onDone}){
   const[form,setForm]=useState({newPw:"",confirmPw:""});
   const[error,setError]=useState("");const[loading,setLoading]=useState(false);
   const{updateSession}=useAuth();
@@ -79,8 +79,8 @@ function ChangePasswordScreen({dbId,userType,onDone}){
     if(form.newPw!==form.confirmPw){setError("Passwords do not match");return;}
     setLoading(true);
     try{
-      if(userType==="coordinator")await coordinatorsDB.changePassword(dbId,form.newPw);
-      else await repsDB.changePassword(dbId,form.newPw);
+      if(userType==="coordinator")await authDB.coordSetPasswordFirstLogin(token,form.newPw);
+      else await authDB.repSetPasswordFirstLogin(token,form.newPw);
       updateSession({mustChangePassword:false});onDone();
     }catch(e){setError(e.message);}
     setLoading(false);
@@ -200,23 +200,31 @@ function AdminDashboard({setPage}){
   const{data:cePoints=[]}=useAsync(()=>cePointsDB.getAll());
   const{data:commissions=[]}=useAsync(()=>coordCommissionsDB.getAll());
   const loading=el||sl||rl;
-  const grossRev=sales.reduce((s,x)=>s+x.totalValue,0);
+  const netSales=sales.filter(s=>s.status!=="refunded"&&s.status!=="cancelled");
+  const refundedSales=sales.filter(s=>s.status==="refunded");
+  const grossRev=sales.filter(s=>s.status!=="cancelled").reduce((s,x)=>s+x.totalValue,0);
+  const refundedRev=refundedSales.reduce((s,x)=>s+x.totalValue,0);
+  const netRev=netSales.reduce((s,x)=>s+x.totalValue,0);
   const pointsDue=cePoints.filter(c=>c.status==="Due").reduce((s,c)=>s+c.pointsEarned,0);
   const commDue=commissions.filter(c=>c.status==="Due").reduce((s,c)=>s+c.amountDue,0);
   const activeEvents=events.filter(e=>e.status==="Active");
   return(
     <div className="space-y-5">
+      <div className="grid grid-cols-3 gap-3">
+        <StatCard title="Gross Sales" value={fmt.currency(grossRev)} icon="💰" color="#059669" loading={loading}/>
+        <StatCard title="Refunded" value={fmt.currency(refundedRev)} icon="💸" color="#d97706" onClick={()=>setPage("sales")} loading={loading}/>
+        <StatCard title="Net Sales" value={fmt.currency(netRev)} icon="📈" color={NAVY} loading={loading}/>
+      </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard title="Active Events" value={activeEvents.length} icon="🎉" color={NAVY} onClick={()=>setPage("events")} loading={loading}/>
-        <StatCard title="Gross Revenue" value={fmt.currency(grossRev)} icon="💰" color="#059669" loading={loading}/>
         <StatCard title="CE Points Due" value={fmt.number(pointsDue)} icon="⭐" color={PURPLE} onClick={()=>setPage("cepoints")} loading={loading}/>
         <StatCard title="Commission Due" value={fmt.currency(commDue)} icon="💵" color="#d97706" onClick={()=>setPage("commissions")} loading={loading}/>
+        <StatCard title="Closed Events" value={events.filter(e=>e.status==="Closed").length} icon="🔒" color="#6b7280" loading={loading}/>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard title="Total Reps" value={reps.filter(r=>r.status==="Active").length} icon="👥" color={NAVY} onClick={()=>setPage("reps")} loading={loading}/>
         <StatCard title="Total Sales" value={sales.length} icon="🎟️" color="#7c3aed" loading={loading}/>
-        <StatCard title="Campus Tix Cut" value={fmt.currency(events.reduce((s,e)=>{const eS=sales.filter(x=>x.eventId===e.id).reduce((a,b)=>a+b.totalValue,0);return s+eS*e.commissionRate;},0))} icon="📊" color={NAVY} loading={loading}/>
-        <StatCard title="Closed Events" value={events.filter(e=>e.status==="Closed").length} icon="🔒" color="#6b7280" loading={loading}/>
+        <StatCard title="Campus Tix Cut (net)" value={fmt.currency(events.reduce((s,e)=>{const eS=netSales.filter(x=>x.eventId===e.id).reduce((a,b)=>a+b.totalValue,0);return s+eS*e.commissionRate;},0))} icon="📊" color={NAVY} loading={loading}/>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
@@ -768,24 +776,39 @@ function AdminRepInventory(){
 
 // ─── ADMIN SALES ──────────────────────────────────────────────
 function AdminSales(){
-  const{data:sales=[],loading}=useAsync(()=>salesDB.getAll());
-  const{data:deleted=[],loading:dl,reload:reloadDeleted}=useAsync(()=>salesDB.getDeleted());
+  const{data:sales=[],loading,reload}=useAsync(()=>salesDB.getAll());
+  const{data:deleted=[],loading:dl}=useAsync(()=>salesDB.getDeleted());
   const{data:events=[]}=useAsync(()=>eventsDB.getAll());
   const[filterEvent,setFilterEvent]=useState("");
   const[search,setSearch]=useState("");
   const[tab,setTab]=useState("active");
   const[detailModal,setDetailModal]=useState(null);
+  const[editModal,setEditModal]=useState(null);
+  const[refundModal,setRefundModal]=useState(null);
+  const[cancelModal,setCancelModal]=useState(null);
+  const[busy,setBusy]=useState(false);
+  const{toast,show}=useToast();
   const filtered=sales.filter(s=>(!filterEvent||s.eventId===filterEvent)&&(!search||s.repName.toLowerCase().includes(search.toLowerCase())||s.eventName.toLowerCase().includes(search.toLowerCase())));
   const filteredDeleted=deleted.filter(s=>(!filterEvent||s.eventId===filterEvent)&&(!search||s.repName.toLowerCase().includes(search.toLowerCase())||s.eventName.toLowerCase().includes(search.toLowerCase())));
-  const totalRev=filtered.reduce((s,x)=>s+x.totalValue,0);
+  const netSales=sales.filter(s=>s.status!=="refunded"&&s.status!=="cancelled");
+  const grossRev=sales.filter(s=>s.status!=="cancelled").reduce((s,x)=>s+x.totalValue,0);
+  const refundedRev=sales.filter(s=>s.status==="refunded").reduce((s,x)=>s+x.totalValue,0);
+  const netRev=netSales.reduce((s,x)=>s+x.totalValue,0);
+  const totalRev=netSales.reduce((s,x)=>s+x.totalValue,0);
   const rows=filtered.slice(0,100).map(s=>[
-    <div><p className="font-semibold text-sm">{s.eventName}</p><p className="text-xs text-gray-400">Wk {s.weekNumber}</p>{s.ticketTypeName&&<Badge label={s.ticketTypeName} type="info"/>}</div>,
+    <div><div className="flex items-center gap-2 flex-wrap"><p className="font-semibold text-sm">{s.eventName}</p><SaleStatusBadge status={s.status}/></div><p className="text-xs text-gray-400">Wk {s.weekNumber}</p>{s.ticketTypeName&&<Badge label={s.ticketTypeName} type="info"/>}</div>,
     <span className="text-sm">{s.repName}</span>,
     <span className="font-semibold">{s.quantitySold}</span>,
-    <span className="font-bold text-emerald-600">{fmt.currency(s.totalValue)}</span>,
+    <span className={`font-bold ${s.status==="refunded"||s.status==="cancelled"?"text-gray-400 line-through":"text-emerald-600"}`}>{fmt.currency(s.totalValue)}</span>,
     <Badge label={s.paymentMethod} type={s.paymentMethod==="Cash"?"success":"info"}/>,
     <span className="text-xs text-gray-500">{fmt.dateTime(s.dateSold)}</span>,
-    <button onClick={()=>setDetailModal(s)} className="px-2 py-1 bg-gray-50 text-gray-600 text-xs rounded-lg hover:bg-gray-100">View</button>,
+    <div className="flex gap-1">
+      <button onClick={()=>setDetailModal(s)} className="w-7 h-7 rounded-lg bg-gray-50 text-gray-600 hover:bg-gray-100 text-xs flex items-center justify-center" title="View">👁️</button>
+      {s.status==="confirmed"&&<button onClick={()=>setEditModal(s)} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit">✏️</button>}
+      {(s.status==="confirmed"||s.status==="refund_requested")&&<button onClick={()=>setRefundModal(s)} className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100 text-xs flex items-center justify-center" title="Refund">💸</button>}
+      {(s.status==="confirmed"||s.status==="refund_requested")&&<button onClick={()=>setCancelModal(s)} className="w-7 h-7 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs flex items-center justify-center" title="Cancel sale">🚫</button>}
+      {s.status==="confirmed"&&<button onClick={async()=>{if(!window.confirm("Delete this sale? Inventory will be restored."))return;try{await salesDB.softDeleteAdmin("Admin",s.id);show("Sale deleted");reload();}catch(e){show(e.message);}}} className="w-7 h-7 rounded-lg bg-red-50 text-red-400 hover:bg-red-100 text-xs flex items-center justify-center" title="Delete">🗑️</button>}
+    </div>,
   ]);
   const deletedRows=filteredDeleted.slice(0,100).map(s=>[
     <div><p className="font-semibold text-sm line-through text-gray-400">{s.eventName}</p><p className="text-xs text-gray-400">Wk {s.weekNumber}</p></div>,
@@ -798,12 +821,17 @@ function AdminSales(){
   ]);
   return(
     <div className="space-y-5">
-      <SHeader title="Sales" subtitle={`${sales.length} total · ${fmt.currency(totalRev)}`}/>
+      <SHeader title="Sales" subtitle={`${sales.length} total · ${fmt.currency(totalRev)} net`}/>
+      <div className="grid grid-cols-3 gap-3">
+        <StatCard title="Gross Sales" value={fmt.currency(grossRev)} icon="💰" color="#059669" loading={loading}/>
+        <StatCard title="Refunded" value={fmt.currency(refundedRev)} icon="💸" color="#d97706" loading={loading}/>
+        <StatCard title="Net Sales" value={fmt.currency(netRev)} icon="📈" color={NAVY} loading={loading}/>
+      </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard title="Total Sales" value={sales.length} icon="🎟️" color={NAVY} loading={loading}/>
-        <StatCard title="Total Revenue" value={fmt.currency(sales.reduce((s,x)=>s+x.totalValue,0))} icon="💰" color="#059669" loading={loading}/>
-        <StatCard title="Tickets Sold" value={fmt.number(sales.reduce((s,x)=>s+x.quantitySold,0))} icon="📊" color={PURPLE} loading={loading}/>
-        <StatCard title="Avg Sale" value={fmt.currency(sales.length>0?sales.reduce((s,x)=>s+x.totalValue,0)/sales.length:0)} icon="📈" color="#d97706" loading={loading}/>
+        <StatCard title="Tickets Sold (net)" value={fmt.number(netSales.reduce((s,x)=>s+x.quantitySold,0))} icon="📊" color={PURPLE} loading={loading}/>
+        <StatCard title="Avg Sale" value={fmt.currency(netSales.length>0?netRev/netSales.length:0)} icon="📈" color="#d97706" loading={loading}/>
+        <StatCard title="Refund Requests" value={sales.filter(s=>s.status==="refund_requested").length} icon="⏳" color="#dc2626" loading={loading}/>
       </div>
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
         <div className="flex gap-3 mb-4 flex-wrap">
@@ -814,7 +842,7 @@ function AdminSales(){
           <button onClick={()=>setTab("active")} className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all ${tab==="active"?"text-gray-900":"bg-gray-100 text-gray-600"}`} style={tab==="active"?{background:GOLD}:{}}>Active Sales ({sales.length})</button>
           <button onClick={()=>setTab("deleted")} className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all flex items-center gap-1 ${tab==="deleted"?"text-white":"bg-gray-100 text-gray-600"}`} style={tab==="deleted"?{background:"#dc2626"}:{}}>🗑️ Deleted ({deleted.length}){deleted.length>0&&tab!=="deleted"&&<span className="w-4 h-4 rounded-full bg-red-500 text-white text-xs flex items-center justify-center">{deleted.length}</span>}</button>
         </div>
-        {tab==="active"&&<Table headers={["Event","Rep","Qty","Total","Payment","Date","Detail"]} rows={rows} loading={loading} empty="No sales yet"/>}
+        {tab==="active"&&<Table headers={["Event","Rep","Qty","Total","Payment","Date","Actions"]} rows={rows} loading={loading} empty="No sales yet"/>}
         {tab==="deleted"&&<Table headers={["Event","Rep","Qty","Total","Payment","Original Date","Deletion Info"]} rows={deletedRows} loading={dl} empty="No deleted sales"/>}
       </div>
 
@@ -830,14 +858,21 @@ function AdminSales(){
               <div className="bg-emerald-50 rounded-xl p-3"><p className="text-xs text-emerald-600">Price/Ticket</p><p className="font-bold text-sm">{fmt.currency(detailModal.ticketPrice)}</p></div>
               <div className="bg-emerald-50 rounded-xl p-3"><p className="text-xs text-emerald-600">Total Value</p><p className="font-bold text-sm">{fmt.currency(detailModal.totalValue)}</p></div>
               <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Payment</p><p className="font-semibold text-sm">{detailModal.paymentMethod}</p></div>
-              <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Week</p><p className="font-semibold text-sm">Week {detailModal.weekNumber}</p></div>
+              <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Status</p><p className="font-semibold text-sm capitalize">{detailModal.status.replace("_"," ")}</p></div>
             </div>
             <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Date & Time</p><p className="font-semibold text-sm">{fmt.dateTime(detailModal.dateSold)}</p></div>
             {detailModal.customerName&&<div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Customer</p><p className="font-semibold text-sm">{detailModal.customerName}</p>{detailModal.customerPhone&&<WhatsAppBtn phone={detailModal.customerPhone}/>}</div>}
+            {detailModal.editedAt&&<div className="bg-blue-50 rounded-xl p-3"><p className="text-xs text-blue-500">Last Edited</p><p className="text-sm font-semibold">{fmt.dateTime(detailModal.editedAt)} by {detailModal.editedBy}</p></div>}
+            {detailModal.status==="refunded"&&<div className="bg-amber-50 rounded-xl p-3"><p className="text-xs text-amber-600">Refund</p><p className="text-sm font-semibold">{fmt.dateTime(detailModal.refundedAt)} by {detailModal.refundedBy} · ref {detailModal.refundReference}</p>{detailModal.refundReason&&<p className="text-xs text-gray-500 mt-1">{detailModal.refundReason}</p>}</div>}
             <button onClick={()=>setDetailModal(null)} className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Close</button>
           </div>
         )}
       </Modal>
+
+      <EditSaleModal sale={editModal} isOpen={!!editModal} onClose={()=>setEditModal(null)} saving={busy} onSave={async fields=>{setBusy(true);try{await salesDB.editSaleAdmin("Admin",editModal.id,fields);show("Sale updated");setEditModal(null);reload();}catch(e){show(e.message);}setBusy(false);}}/>
+      <RefundModal sale={refundModal} isOpen={!!refundModal} onClose={()=>setRefundModal(null)} saving={busy} onConfirm={async(refundReference,refundReason)=>{setBusy(true);try{await salesDB.completeRefund("admin",{actorName:"Admin",saleId:refundModal.id,refundReference,refundReason});show("Refund completed");setRefundModal(null);reload();}catch(e){show(e.message);}setBusy(false);}}/>
+      <ConfirmModal isOpen={!!cancelModal} onClose={()=>setCancelModal(null)} title="Cancel Sale" message="This voids the sale (data-entry error, not a refund) and returns the ticket to inventory. It won't count toward revenue." confirmLabel="Cancel Sale" danger onConfirm={async()=>{try{await salesDB.cancelSale("admin",{actorName:"Admin",saleId:cancelModal.id,reason:"Cancelled by admin"});show("Sale cancelled");reload();}catch(e){show(e.message);}}}/>
+      <Toast message={toast.message} visible={toast.visible}/>
     </div>
   );
 }
@@ -981,7 +1016,7 @@ function CoordinatorDashboard(){
   const myEventIds=(assignedEvents||[]).map(a=>a.event_id);
   const myEvents=allEvents.filter(e=>myEventIds.includes(e.id));
   const dueComm=commissions.filter(c=>c.status==="Due").reduce((s,c)=>s+c.amountDue,0);
-  if(user.mustChangePassword)return <ChangePasswordScreen dbId={user.id} userType="coordinator" onDone={()=>window.location.reload()}/>;
+  if(user.mustChangePassword)return <ChangePasswordScreen token={user.token} userType="coordinator" onDone={()=>window.location.reload()}/>;
   return(
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white border-b border-gray-100 sticky top-0 z-20 px-4 py-3 flex items-center justify-between">
@@ -1031,34 +1066,39 @@ function CoordinatorDashboard(){
             </div>
           </div>
         )}
-        {screen==="event-detail"&&selectedEvent&&<CoordEventDetail event={selectedEvent} coordId={user.id} coordName={user.name} onBack={()=>{setScreen("home");setSelectedEvent(null);}}/>}
+        {screen==="event-detail"&&selectedEvent&&<CoordEventDetail event={selectedEvent} coordId={user.id} coordName={user.name} coordToken={user.token} onBack={()=>{setScreen("home");setSelectedEvent(null);}}/>}
       </main>
     </div>
   );
 }
 
-function CoordEventDetail({event,coordId,coordName,onBack}){
+function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
   const[tab,setTab]=useState("reps");
   const{data:allReps=[],loading:rl}=useAsync(()=>repsDB.getAll());
   const{data:inventory=[],loading:il,reload:reloadInv}=useAsync(()=>inventoryDB.getByEvent(event.id),[event.id]);
-  const{data:sales=[],loading:sl}=useAsync(()=>salesDB.getByEvent(event.id),[event.id]);
+  const{data:sales=[],loading:sl,reload:reloadSales}=useAsync(()=>salesDB.getForCoordinatorEvent(coordToken,event.id),[event.id]);
   const{data:cePoints=[],loading:cl,reload:reloadCE}=useAsync(()=>cePointsDB.getByEvent(event.id),[event.id]);
   const{data:returnInv=[],reload:reloadReturn}=useAsync(()=>returnInventoryDB.getByEvent(event.id),[event.id]);
   const{toast,show}=useToast();
   const[modal,setModal]=useState(null);const[saving,setSaving]=useState(null);
   const[allocForm,setAllocForm]=useState({repId:"",qty:""});
   const isClosed=event.status==="Closed";
-  const weeklyData=()=>{const m={};sales.forEach(s=>{const k=`Week ${s.weekNumber}`;if(!m[k])m[k]={week:k,sales:0,tickets:0,revenue:0};m[k].sales++;m[k].tickets+=s.quantitySold;m[k].revenue+=s.totalValue;});return Object.values(m).sort((a,b)=>a.week.localeCompare(b.week));};
+  const netSales=sales.filter(s=>s.status!=="refunded"&&s.status!=="cancelled");
+  const refundedSales=sales.filter(s=>s.status==="refunded");
+  const grossAmount=sales.filter(s=>s.status!=="cancelled").reduce((s,x)=>s+x.totalValue,0);
+  const refundedAmount=refundedSales.reduce((s,x)=>s+x.totalValue,0);
+  const weeklyData=()=>{const m={};netSales.forEach(s=>{const k=`Week ${s.weekNumber}`;if(!m[k])m[k]={week:k,sales:0,tickets:0,revenue:0};m[k].sales++;m[k].tickets+=s.quantitySold;m[k].revenue+=s.totalValue;});return Object.values(m).sort((a,b)=>a.week.localeCompare(b.week));};
   const TABS=["reps","sales","returns","cepoints","reconciliation"];
   const TLABELS={reps:"Reps",sales:"Sales",returns:"Returns",cepoints:"CE Points",reconciliation:"Reconciliation"};
   return(
     <div className="space-y-4">
       <div className="p-4 rounded-2xl text-white" style={{background:NAVY}}>
         <div className="flex justify-between items-start"><div><p className="font-black text-lg">{event.name}</p><p className="text-blue-200 text-sm">{fmt.date(event.date)} · {event.venue}</p></div><EventStatusBadge status={event.status}/></div>
-        <div className="grid grid-cols-3 gap-3 mt-3">
-          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Ticket Price</p><p className="font-bold">{fmt.currency(event.ticketPrice)}</p></div>
-          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Revenue</p><p className="font-bold">{fmt.currency(sales.reduce((s,x)=>s+x.totalValue,0))}</p></div>
-          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Tix Sold</p><p className="font-bold">{sales.reduce((s,x)=>s+x.quantitySold,0)}</p></div>
+        <div className="grid grid-cols-4 gap-2 mt-3">
+          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Gross</p><p className="font-bold">{fmt.currency(grossAmount)}</p></div>
+          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Refunded</p><p className="font-bold text-amber-300">{fmt.currency(refundedAmount)}</p></div>
+          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Net</p><p className="font-bold">{fmt.currency(netSales.reduce((s,x)=>s+x.totalValue,0))}</p></div>
+          <div className="bg-white/10 rounded-xl p-2 text-center"><p className="text-xs text-blue-200">Tix Sold</p><p className="font-bold">{netSales.reduce((s,x)=>s+x.quantitySold,0)}</p></div>
         </div>
       </div>
       <div className="flex gap-1 overflow-x-auto pb-1">{TABS.map(t=><button key={t} onClick={()=>setTab(t)} className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${tab===t?"text-gray-900":"bg-gray-100 text-gray-600"}`} style={tab===t?{background:GOLD}:{}}>{TLABELS[t]}</button>)}</div>
@@ -1106,10 +1146,21 @@ function CoordEventDetail({event,coordId,coordName,onBack}){
           {weeklyData().map(w=>(
             <div key={w.week} className="bg-white rounded-xl border border-gray-100 p-3"><div className="flex justify-between items-center mb-2"><p className="font-bold text-sm" style={{color:NAVY}}>{w.week}</p><span className="font-bold text-emerald-600">{fmt.currency(w.revenue)}</span></div><div className="grid grid-cols-2 gap-2 text-center"><div className="bg-gray-50 rounded-lg p-2"><p className="text-xs text-gray-400">Sales</p><p className="font-bold text-sm">{w.sales}</p></div><div className="bg-gray-50 rounded-lg p-2"><p className="text-xs text-gray-400">Tickets</p><p className="font-bold text-sm">{w.tickets}</p></div></div></div>
           ))}
-          {sales.slice(0,20).map((s,i)=>(
-            <div key={i} className="flex items-center gap-3 p-3 bg-white rounded-xl border border-gray-100">
-              <div className="flex-1"><p className="text-sm font-semibold">{s.repName}</p><p className="text-xs text-gray-400">{fmt.dateTime(s.dateSold)}</p></div>
-              <div className="text-right"><p className="font-bold text-sm text-emerald-600">{fmt.currency(s.totalValue)}</p><p className="text-xs text-gray-400">{s.quantitySold} tix</p></div>
+          {sales.slice(0,30).map((s)=>(
+            <div key={s.id} className="p-3 bg-white rounded-xl border border-gray-100">
+              <div className="flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap"><p className="text-sm font-semibold">{s.repName}</p><SaleStatusBadge status={s.status}/></div>
+                  <p className="text-xs text-gray-400 truncate">{s.customerName||"No customer name"}{s.customerPhone?` · ${s.customerPhone}`:""} · {fmt.dateTime(s.dateSold)}</p>
+                </div>
+                <div className="text-right flex-shrink-0"><p className={`font-bold text-sm ${s.status==="refunded"||s.status==="cancelled"?"text-gray-400 line-through":"text-emerald-600"}`}>{fmt.currency(s.totalValue)}</p><p className="text-xs text-gray-400">{s.quantitySold} tix</p></div>
+              </div>
+              {!isClosed&&(s.status==="confirmed"||s.status==="refund_requested")&&(
+                <div className="flex gap-2 mt-2">
+                  <button onClick={()=>setModal({type:"refund",sale:s})} className="flex-1 py-1.5 text-xs font-semibold rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100">💸 Refund</button>
+                  <button onClick={()=>setModal({type:"cancel-sale",sale:s})} className="flex-1 py-1.5 text-xs font-semibold rounded-lg bg-red-50 text-red-600 hover:bg-red-100">🚫 Cancel</button>
+                </div>
+              )}
             </div>
           ))}
           {sales.length===0&&<EmptyState icon="💰" title="No sales yet" message="Sales will appear here"/>}
@@ -1154,7 +1205,7 @@ function CoordEventDetail({event,coordId,coordName,onBack}){
           <div className="bg-white rounded-2xl border border-gray-100 p-4">
             <p className="font-bold text-gray-900 mb-3">Event Summary</p>
             <div className="space-y-2">
-              {[["Gross Revenue",fmt.currency(sales.reduce((s,x)=>s+x.totalValue,0))],["Campus Tix Cut",fmt.currency(sales.reduce((s,x)=>s+x.totalValue,0)*event.commissionRate)],["Promoter Amount",fmt.currency(event.amountPaidToPromoter||0)],["Total Tickets Sold",sales.reduce((s,x)=>s+x.quantitySold,0)],["Total Tickets Returned",returnInv.reduce((s,r)=>s+r.ticketsReturned,0)]].map(([l,v])=><div key={l} className="flex justify-between py-1.5 border-b border-gray-50 last:border-0"><span className="text-sm text-gray-500">{l}</span><span className="text-sm font-bold">{v}</span></div>)}
+              {[["Gross Revenue",fmt.currency(grossAmount)],["Refunded",fmt.currency(refundedAmount)],["Net Revenue",fmt.currency(netSales.reduce((s,x)=>s+x.totalValue,0))],["Campus Tix Cut (net)",fmt.currency(netSales.reduce((s,x)=>s+x.totalValue,0)*event.commissionRate)],["Promoter Amount",fmt.currency(event.amountPaidToPromoter||0)],["Total Tickets Sold (net)",netSales.reduce((s,x)=>s+x.quantitySold,0)],["Total Tickets Returned",returnInv.reduce((s,r)=>s+r.ticketsReturned,0)]].map(([l,v])=><div key={l} className="flex justify-between py-1.5 border-b border-gray-50 last:border-0"><span className="text-sm text-gray-500">{l}</span><span className="text-sm font-bold">{v}</span></div>)}
             </div>
           </div>
           <p className="text-sm font-bold text-gray-700">Per Rep Breakdown</p>
@@ -1193,8 +1244,49 @@ function CoordEventDetail({event,coordId,coordName,onBack}){
         <SuggestRepForm coordName={coordName} coordId={coordId} onClose={()=>setModal(null)} onShow={show}/>
       </Modal>
 
+      <RefundModal
+        isOpen={modal?.type==="refund"} onClose={()=>setModal(null)} sale={modal?.sale}
+        onConfirm={async(refundReference,refundReason)=>{
+          setSaving("refund");
+          try{await salesDB.completeRefund("coordinator",{coordToken,saleId:modal.sale.id,refundReference,refundReason});show("Refund completed");setModal(null);reloadSales();reloadInv();reloadCE();}
+          catch(e){show(e.message);}
+          setSaving(null);
+        }}
+        saving={saving==="refund"}
+      />
+      <ConfirmModal
+        isOpen={modal?.type==="cancel-sale"} onClose={()=>setModal(null)}
+        onConfirm={async()=>{
+          try{await salesDB.cancelSale("coordinator",{coordToken,saleId:modal.sale.id,reason:"Cancelled by coordinator"});show("Sale cancelled");reloadSales();reloadInv();reloadCE();}
+          catch(e){show(e.message);}
+        }}
+        title="Cancel Sale" message="This voids the sale (data-entry error, not a refund) and returns the ticket to inventory. It won't count toward revenue." confirmLabel="Cancel Sale" danger
+      />
+
       <Toast message={toast.message} visible={toast.visible}/>
     </div>
+  );
+}
+
+// ─── REFUND MODAL (shared: coordinator + admin) ────────────────
+function RefundModal({isOpen,onClose,sale,onConfirm,saving}){
+  const[reference,setReference]=useState("");
+  const[reason,setReason]=useState("");
+  useEffect(()=>{if(isOpen){setReference("");setReason(sale?.refundReason||"");}},[isOpen,sale?.id]);
+  if(!sale)return null;
+  return(
+    <Modal isOpen={isOpen} onClose={onClose} title="Complete Refund" size="sm">
+      <div className="space-y-4">
+        <div className="bg-gray-50 rounded-xl p-3"><p className="text-sm font-semibold">{sale.repName} — {sale.quantitySold} ticket{sale.quantitySold>1?"s":""}</p><p className="text-xs text-gray-500">{fmt.currency(sale.totalValue)}{sale.customerName?` · ${sale.customerName}`:""}</p></div>
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-700">Enter the payment/transfer confirmation ID for the refund you already issued outside this app. No bank account details are stored here.</div>
+        <FF label="Refund Reference" required hint="Payment/transfer confirmation ID"><input className={iCls} value={reference} onChange={e=>setReference(e.target.value)} placeholder="e.g. XFER-000123"/></FF>
+        <FF label="Reason"><input className={iCls} value={reason} onChange={e=>setReason(e.target.value)} placeholder="e.g. Event postponed"/></FF>
+        <div className="flex gap-3">
+          <button onClick={onClose} className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Cancel</button>
+          <PBtn variant="danger" className="flex-1" loading={saving} onClick={()=>{if(!reference.trim()){return;}onConfirm(reference.trim(),reason);}}>Complete Refund</PBtn>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -1263,7 +1355,7 @@ function RepDashboard(){
   const{data:cePoints=[],reload:reloadCE}=useAsync(()=>cePointsDB.getByRep(user.repId),[user.repId,salesKey]);
   const duePoints=cePoints.filter(p=>p.status==="Due").reduce((s,p)=>s+p.pointsEarned,0);
   const pendingInv=myInventory.filter(i=>!i.confirmed&&i.status==="Active");
-  if(user.mustChangePassword)return <ChangePasswordScreen dbId={user.id} userType="rep" onDone={()=>window.location.reload()}/>;
+  if(user.mustChangePassword)return <ChangePasswordScreen token={user.token} userType="rep" onDone={()=>window.location.reload()}/>;
   return(
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white border-b border-gray-100 sticky top-0 z-20 px-4 py-3 flex items-center justify-between">
@@ -1294,17 +1386,17 @@ function RepDashboard(){
             <button onClick={logout} className="w-full py-4 border-2 border-gray-200 hover:border-red-200 hover:bg-red-50 rounded-2xl font-semibold text-gray-600 hover:text-red-600 transition-all flex items-center justify-center gap-2">🚪 Sign Out</button>
           </div>
         )}
-        {screen==="log"&&<RepLogSale key={salesKey} repInfo={repInfo||user} onSuccess={()=>{setSalesKey(k=>k+1);reloadInv();reloadCE();}}/>}
-        {screen==="my-sales"&&<RepMySales key={salesKey} repId={user.repId}/>}
+        {screen==="log"&&<RepLogSale key={salesKey} repInfo={repInfo||user} token={user.token} onSuccess={()=>{setSalesKey(k=>k+1);reloadInv();reloadCE();}}/>}
+        {screen==="my-sales"&&<RepMySales key={salesKey} token={user.token}/>}
         {screen==="my-inventory"&&<RepMyInventory key={salesKey} repId={user.repId} onRefresh={()=>{setSalesKey(k=>k+1);}}/>}
         {screen==="ce-points"&&<RepCEPoints key={salesKey} repId={user.repId} ceId={user.ceId}/>}
-        {screen==="change-password"&&<RepChangePassword repId={user.id} onDone={()=>setScreen("home")}/>}
+        {screen==="change-password"&&<RepChangePassword token={user.token} onDone={()=>setScreen("home")}/>}
       </main>
     </div>
   );
 }
 
-function RepLogSale({repInfo,onSuccess}){
+function RepLogSale({repInfo,token,onSuccess}){
   const{data:activeInv=[],loading:il}=useAsync(()=>inventoryDB.getActiveForRep(repInfo?.repId||repInfo?.rep_id||""),[repInfo?.repId]);
   const{data:events=[]}=useAsync(()=>eventsDB.getAll());
   const[form,setForm]=useState({invId:"",qty:1,paymentMethod:"Cash",customerName:"",customerPhone:"",customerEmail:""});
@@ -1319,22 +1411,12 @@ function RepLogSale({repInfo,onSuccess}){
     if(selectedInv&&Number(form.qty)>selectedInv.ticketsRemaining){setError(`Only ${selectedInv.ticketsRemaining} tickets remaining`);return;}
     setLoading(true);
     try{
-      // Get price from ticket type if inventory record has 0 (legacy records)
-      let pricePerTix=selectedInv.ticketPrice||0;
-      let pptRate=selectedInv.pointsPerTicket||10;
-      if(pricePerTix===0&&selectedInv.ticketTypeId){
-        try{
-          const tt=await ticketTypesDB.getById(selectedInv.ticketTypeId);
-          if(tt){pricePerTix=tt.price||0;pptRate=tt.pointsPerTicket||10;}
-        }catch{}
-      }
-      if(!pricePerTix||pricePerTix<=0){setError("This allocation has no ticket price set. Ask an admin/coordinator to re-allocate it with a ticket type selected.");setLoading(false);return;}
-      const total=Number(form.qty)*pricePerTix;
-      const pointsEarned=Number(form.qty)*pptRate;
-      await salesDB.create({repId:repInfo.repId,repName:repInfo.name,eventId:selectedInv.eventId,eventName:selectedInv.eventName,ticketTypeId:selectedInv.ticketTypeId||null,ticketTypeName:selectedInv.ticketTypeName||null,quantitySold:Number(form.qty),ticketPrice:pricePerTix,totalValue:total,paymentMethod:form.paymentMethod,inventoryId:form.invId,pointsPerTicket:pptRate,ceId:repInfo.ceId});
-      setConfirmation({qty:Number(form.qty),total,pointsEarned,remaining:selectedInv.ticketsRemaining-Number(form.qty),eventName:selectedInv.eventName,ticketTypeName:selectedInv.ticketTypeName||null});
+      // Price/points validation, inventory sync, CE points and commission
+      // updates all happen atomically inside the log_sale RPC now.
+      const r=await salesDB.logSale(token,{repInventoryId:form.invId,quantity:Number(form.qty),paymentMethod:form.paymentMethod,customerName:form.customerName,customerPhone:form.customerPhone,customerEmail:form.customerEmail});
+      setConfirmation(r);
       onSuccess();
-    }catch(e){setError("Error: "+e.message);}
+    }catch(e){setError(e.message);}
     setLoading(false);
   };
   if(confirmation)return(
@@ -1345,8 +1427,8 @@ function RepLogSale({repInfo,onSuccess}){
       <div className="bg-gray-50 rounded-2xl p-5 text-left mb-6 space-y-3">
         <div className="flex justify-between"><span className="text-sm text-gray-500">Event</span><span className="text-sm font-semibold">{confirmation.eventName}</span></div>
         {confirmation.ticketTypeName&&<div className="flex justify-between"><span className="text-sm text-gray-500">Ticket Type</span><Badge label={confirmation.ticketTypeName} type="info"/></div>}
-        <div className="flex justify-between"><span className="text-sm text-gray-500">Tickets Sold</span><span className="text-sm font-semibold">{confirmation.qty}</span></div>
-        <div className="flex justify-between"><span className="text-sm text-gray-500">Total Collected</span><span className="text-lg font-bold text-emerald-600">{fmt.currency(confirmation.total)}</span></div>
+        <div className="flex justify-between"><span className="text-sm text-gray-500">Tickets Sold</span><span className="text-sm font-semibold">{confirmation.quantitySold}</span></div>
+        <div className="flex justify-between"><span className="text-sm text-gray-500">Total Collected</span><span className="text-lg font-bold text-emerald-600">{fmt.currency(confirmation.totalValue)}</span></div>
         <div className="flex justify-between border-t border-gray-200 pt-3"><span className="text-sm font-semibold text-gray-600">CE Points Earned</span><span className="text-base font-bold text-yellow-600">⭐ {fmt.number(confirmation.pointsEarned)} pts</span></div>
         <div className="flex justify-between"><span className="text-sm text-gray-500">Tickets Remaining</span><span className={`text-sm font-bold ${confirmation.remaining===0?"text-red-600":"text-gray-800"}`}>{confirmation.remaining===0?"⚠️ SOLD OUT!":confirmation.remaining}</span></div>
       </div>
@@ -1391,54 +1473,120 @@ function RepLogSale({repInfo,onSuccess}){
 }
 
 
-// ─── REP DELETE SALE BUTTON ──────────────────────────────────
-function RepDeleteSaleBtn({sale,repId,onDeleted}){
-  const[modal,setModal]=useState(false);
-  const[deleting,setDeleting]=useState(false);
+// ─── SALE STATUS BADGE ────────────────────────────────────────
+function SaleStatusBadge({status}){
+  if(status==="refunded")return <Badge label="Refunded" type="default"/>;
+  if(status==="refund_requested")return <Badge label="Refund Pending" type="warning"/>;
+  if(status==="cancelled")return <Badge label="Cancelled" type="danger"/>;
+  return null; // confirmed is the default, unlabeled state
+}
+
+// ─── EDIT SALE MODAL (rep or admin) ───────────────────────────
+function EditSaleModal({sale,isOpen,onClose,onSave,saving}){
+  const[form,setForm]=useState(null);
+  useEffect(()=>{if(sale)setForm({customerName:sale.customerName||"",customerPhone:sale.customerPhone||"",customerEmail:sale.customerEmail||"",paymentMethod:sale.paymentMethod||"Cash",quantity:sale.quantitySold,totalValue:sale.totalValue});},[sale]);
+  if(!sale||!form)return null;
+  const set=(k,v)=>setForm(f=>({...f,[k]:v}));
+  return(
+    <Modal isOpen={isOpen} onClose={onClose} title="Edit Sale" size="md">
+      <div className="space-y-4">
+        <div className="bg-gray-50 rounded-xl p-3 text-xs text-gray-500">{sale.eventName}{sale.ticketTypeName?` — ${sale.ticketTypeName}`:""}</div>
+        <FF label="Customer Name"><input className={iCls} value={form.customerName} onChange={e=>set("customerName",e.target.value)} placeholder="Customer name"/></FF>
+        <FF label="Customer Phone"><input className={iCls} type="tel" value={form.customerPhone} onChange={e=>set("customerPhone",e.target.value)} placeholder="+1 876-555-0000"/></FF>
+        <FF label="Customer Email"><input className={iCls} type="email" value={form.customerEmail} onChange={e=>set("customerEmail",e.target.value)} placeholder="Optional"/></FF>
+        <FF label="Payment Method">
+          <div className="grid grid-cols-2 gap-2">{PAYMENT_METHODS.map(m=><button key={m} type="button" onClick={()=>set("paymentMethod",m)} className={`py-2.5 px-3 rounded-xl text-sm font-semibold border-2 transition-all ${form.paymentMethod===m?"border-blue-500 text-white":"border-gray-200 bg-white text-gray-700"}`} style={form.paymentMethod===m?{background:NAVY}:{}}>{m}</button>)}</div>
+        </FF>
+        <div className="grid grid-cols-2 gap-3">
+          <FF label="Quantity" hint="Re-validated against remaining inventory"><input className={iCls} type="number" min="1" value={form.quantity} onChange={e=>set("quantity",e.target.value)}/></FF>
+          <FF label="Amount ($)" hint="Override total if needed"><input className={iCls} type="number" min="0" step="0.01" value={form.totalValue} onChange={e=>set("totalValue",e.target.value)}/></FF>
+        </div>
+        <div className="flex gap-3 pt-1">
+          <button onClick={onClose} className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Cancel</button>
+          <PBtn className="flex-1" loading={saving} onClick={()=>onSave({customerName:form.customerName,customerPhone:form.customerPhone,customerEmail:form.customerEmail,paymentMethod:form.paymentMethod,quantity:Number(form.quantity),totalValue:Number(form.totalValue)})}>Save Changes</PBtn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ─── REP SALE ROW ACTIONS (edit / refund request / delete) ────
+function RepSaleActions({sale,token,onChanged}){
+  const[modal,setModal]=useState(null); // 'edit' | 'refund' | 'delete'
+  const[reason,setReason]=useState("");
+  const[busy,setBusy]=useState(false);
   const{toast,show}=useToast();
+  const canMutate=sale.status==="confirmed";
   const doDelete=async()=>{
-    setDeleting(true);
-    try{
-      await salesDB.softDelete(sale.id,repId,sale.repId,sale.eventId,sale.ticketTypeId||null,sale.quantitySold,sale.totalValue,sale.repInventoryId||null);
-      show("Sale deleted — inventory restored");
-      setModal(false);
-      if(onDeleted)onDeleted();
-    }catch(e){show("Error: "+e.message);}
-    setDeleting(false);
+    setBusy(true);
+    try{await salesDB.softDelete(token,sale.id);show("Sale deleted — inventory restored");setModal(null);onChanged();}
+    catch(e){show(e.message);}
+    setBusy(false);
+  };
+  const doEdit=async fields=>{
+    setBusy(true);
+    try{await salesDB.editSale(token,sale.id,fields);show("Sale updated");setModal(null);onChanged();}
+    catch(e){show(e.message);}
+    setBusy(false);
+  };
+  const doRequestRefund=async()=>{
+    setBusy(true);
+    try{await salesDB.requestRefund(token,sale.id,reason);show("Refund requested — your coordinator will process it");setModal(null);setReason("");onChanged();}
+    catch(e){show(e.message);}
+    setBusy(false);
   };
   return(
     <>
-      <button onClick={()=>setModal(true)} className="w-6 h-6 rounded-lg bg-red-50 text-red-400 hover:text-red-600 hover:bg-red-100 text-xs flex items-center justify-center flex-shrink-0" title="Delete sale">🗑️</button>
-      <ConfirmModal isOpen={modal} onClose={()=>setModal(false)} onConfirm={doDelete} title="Delete Sale Entry" message={`Delete this sale of ${sale.quantitySold} ticket${sale.quantitySold>1?"s":""} (${fmt.currency(sale.totalValue)})? Inventory will be restored and CE points recalculated.`} confirmLabel="Delete Sale" danger/>
+      <div className="flex items-center gap-1 flex-shrink-0">
+        {canMutate&&<button onClick={()=>setModal("edit")} className="w-6 h-6 rounded-lg bg-blue-50 text-blue-500 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit sale">✏️</button>}
+        {canMutate&&<button onClick={()=>setModal("refund")} className="w-6 h-6 rounded-lg bg-amber-50 text-amber-500 hover:bg-amber-100 text-xs flex items-center justify-center" title="Request refund">💸</button>}
+        {canMutate&&<button onClick={()=>setModal("delete")} className="w-6 h-6 rounded-lg bg-red-50 text-red-400 hover:text-red-600 hover:bg-red-100 text-xs flex items-center justify-center" title="Delete sale">🗑️</button>}
+      </div>
+      <EditSaleModal sale={sale} isOpen={modal==="edit"} onClose={()=>setModal(null)} onSave={doEdit} saving={busy}/>
+      <ConfirmModal isOpen={modal==="delete"} onClose={()=>setModal(null)} onConfirm={doDelete} title="Delete Sale Entry" message={`Delete this sale of ${sale.quantitySold} ticket${sale.quantitySold>1?"s":""} (${fmt.currency(sale.totalValue)})? Inventory will be restored and CE points recalculated.`} confirmLabel="Delete Sale" danger/>
+      <Modal isOpen={modal==="refund"} onClose={()=>setModal(null)} title="Request Refund" size="sm">
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600">Request a refund for this sale of {sale.quantitySold} ticket{sale.quantitySold>1?"s":""} ({fmt.currency(sale.totalValue)}). Your coordinator will process the actual refund.</p>
+          <FF label="Reason"><input className={iCls} value={reason} onChange={e=>setReason(e.target.value)} placeholder="e.g. Event postponed"/></FF>
+          <div className="flex gap-3"><button onClick={()=>setModal(null)} className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Cancel</button><PBtn variant="danger" className="flex-1" loading={busy} onClick={doRequestRefund}>Request Refund</PBtn></div>
+        </div>
+      </Modal>
       <Toast message={toast.message} visible={toast.visible}/>
     </>
   );
 }
 
-function RepMySales({repId}){
-  const{data:sales=[],loading,reload}=useAsync(()=>salesDB.getByRep(repId));
-  const totalRev=sales.reduce((s,x)=>s+x.totalValue,0);
-  const totalPts=sales.reduce((s,x)=>s+x.quantitySold,0)*10;
+function RepMySales({token}){
+  const{data:sales=[],loading,reload}=useAsync(()=>salesDB.getByRep(token));
+  const net=sales.filter(s=>s.status!=="refunded"&&s.status!=="cancelled");
+  const totalRev=net.reduce((s,x)=>s+x.totalValue,0);
   return(
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3">
-        <StatCard title="Total Revenue" value={fmt.currency(totalRev)} icon="💰" color={NAVY} loading={loading}/>
-        <StatCard title="Tickets Sold" value={sales.reduce((s,x)=>s+x.quantitySold,0)} icon="🎟️" color={PURPLE} loading={loading}/>
+        <StatCard title="Net Revenue" value={fmt.currency(totalRev)} icon="💰" color={NAVY} loading={loading}/>
+        <StatCard title="Tickets Sold" value={net.reduce((s,x)=>s+x.quantitySold,0)} icon="🎟️" color={PURPLE} loading={loading}/>
       </div>
-      {loading?<div className="space-y-3">{[1,2,3].map(i=><div key={i} className="h-20 bg-white rounded-2xl border border-gray-100 animate-pulse"/>)}</div>:
+      {loading?<div className="space-y-3">{[1,2,3].map(i=><div key={i} className="h-24 bg-white rounded-2xl border border-gray-100 animate-pulse"/>)}</div>:
         sales.length===0?<EmptyState icon="🎟️" title="No sales yet" message="Log your first sale to see it here"/>:(
           <div className="space-y-3">{sales.map(s=>(
             <div key={s.id} className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
-              <div className="flex items-start justify-between mb-1">
-                <div><p className="font-bold text-gray-900 text-sm">{s.eventName}</p><p className="text-xs text-gray-400">{fmt.dateTime(s.dateSold)} · Wk {s.weekNumber}</p>{s.ticketTypeName&&<span className="text-xs text-blue-600 font-semibold">{s.ticketTypeName}</span>}</div>
-                <div className="flex items-center gap-2"><span className="font-bold text-emerald-600">{fmt.currency(s.totalValue)}</span></div>
-              </div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3 text-xs text-gray-500"><span>🎟️ {s.quantitySold} tickets · {s.paymentMethod}</span></div>
-                <div className="flex items-center gap-2"><span className="font-semibold text-yellow-600 text-xs">⭐ {s.quantitySold*(s.pointsPerTicket||10)} pts</span>
-                  <RepDeleteSaleBtn sale={s} repId={repId} onDeleted={reload}/>
+              <div className="flex items-start justify-between mb-1 gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap"><p className="font-bold text-gray-900 text-sm">{s.eventName}</p><SaleStatusBadge status={s.status}/></div>
+                  {s.ticketTypeName&&<span className="text-xs text-blue-600 font-semibold">{s.ticketTypeName}</span>}
                 </div>
+                <span className={`font-bold flex-shrink-0 ${s.status==="refunded"||s.status==="cancelled"?"text-gray-400 line-through":"text-emerald-600"}`}>{fmt.currency(s.totalValue)}</span>
               </div>
+              {/* Secondary line: customer + payment + timestamp — compact, tap-friendly */}
+              <p className="text-xs text-gray-400 mb-2 truncate">
+                {s.customerName||"No customer name"}{s.customerPhone?` · ${s.customerPhone}`:""} · {s.paymentMethod} · {fmt.dateTime(s.dateSold)}
+              </p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3 text-xs text-gray-500 min-w-0"><span>🎟️ {s.quantitySold} tickets</span></div>
+                <RepSaleActions sale={s} token={token} onChanged={reload}/>
+              </div>
+              {s.status==="refund_requested"&&<p className="text-xs text-amber-600 mt-2">⏳ Refund requested{s.refundReason?`: ${s.refundReason}`:""} — awaiting coordinator</p>}
+              {s.status==="refunded"&&<p className="text-xs text-gray-400 mt-2">Refunded {fmt.date(s.refundedAt)} · ref {s.refundReference}</p>}
             </div>
           ))}</div>
         )
@@ -1512,7 +1660,7 @@ function RepCEPoints({repId,ceId}){
   );
 }
 
-function RepChangePassword({repId,onDone}){
+function RepChangePassword({token,onDone}){
   const[form,setForm]=useState({current:"",newPw:"",confirmPw:""});
   const[error,setError]=useState("");const[loading,setLoading]=useState(false);const[success,setSuccess]=useState(false);
   const submit=async e=>{
@@ -1520,7 +1668,7 @@ function RepChangePassword({repId,onDone}){
     if(form.newPw.length<6){setError("Must be at least 6 characters");return;}
     if(form.newPw!==form.confirmPw){setError("Passwords do not match");return;}
     setLoading(true);
-    try{const rep=await repsDB.getById(repId);if(rep.password!==form.current){setError("Current password incorrect");setLoading(false);return;}await repsDB.changePassword(repId,form.newPw);setSuccess(true);setTimeout(onDone,2000);}
+    try{await authDB.repChangePassword(token,form.current,form.newPw);setSuccess(true);setTimeout(onDone,2000);}
     catch(e){setError(e.message);}
     setLoading(false);
   };
