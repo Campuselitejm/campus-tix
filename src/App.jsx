@@ -478,7 +478,11 @@ function AdminEvents(){
                 <div className="bg-amber-50 rounded-xl p-3"><p className="text-xs text-gray-500">Refunded</p><p className="font-bold text-sm text-amber-700">{fmt.currency(snap.refunded||0)}</p></div>
                 <div className="bg-blue-50 rounded-xl p-3"><p className="text-xs text-gray-500">Net</p><p className="font-bold text-sm text-blue-700">{fmt.currency(snap.net||0)}</p></div>
               </div>
-              <div className="bg-gray-50 rounded-xl p-3 flex justify-between items-center"><span className="text-xs text-gray-500">Tickets Sold at Close Out</span><span className="font-bold text-sm">{snap.ticketsSold??"—"}</span></div>
+              <div className="grid grid-cols-2 gap-2 text-center">
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Tickets For Sale</p><p className="font-bold text-sm">{snap.ticketsAllocated??"—"}</p></div>
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Tickets Sold</p><p className="font-bold text-sm">{snap.ticketsSold??"—"}</p></div>
+              </div>
+              {snap.ticketsAllocated!=null&&snap.ticketsSold!=null&&<p className="text-xs text-gray-400 text-center">{snap.ticketsAllocated-snap.ticketsSold} unsold at close out</p>}
               {!ev.repsClosedOutAt&&<p className="text-xs text-gray-400">All reps show as closed, but no close-out record was captured (this can happen for reps closed out before this feature existed).</p>}
               <button onClick={()=>setModal(null)} className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Close</button>
             </div>
@@ -1155,7 +1159,7 @@ function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
           repsClosedOutAt:new Date().toISOString(),
           repsClosedOutBy:coordName,
           repsClosedOutCount:freshInv.length,
-          repsClosedOutSnapshot:{gross,refunded,net:net.reduce((s,x)=>s+x.totalValue,0),ticketsSold:net.reduce((s,x)=>s+x.quantitySold,0),salesCount:freshSales.length},
+          repsClosedOutSnapshot:{gross,refunded,net:net.reduce((s,x)=>s+x.totalValue,0),ticketsAllocated:freshInv.reduce((s,i)=>s+i.ticketsAllocated,0),ticketsSold:net.reduce((s,x)=>s+x.quantitySold,0),salesCount:freshSales.length},
         });
       }
     }catch(e){/* best-effort record — never block the actual close-out on this */}
