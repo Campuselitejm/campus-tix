@@ -614,6 +614,16 @@ function AdminReps(){
   const{toast,show}=useToast();
   const filtered=reps.filter(r=>r.name.toLowerCase().includes(search.toLowerCase())||r.repId.toLowerCase().includes(search.toLowerCase())||r.university?.toLowerCase().includes(search.toLowerCase()));
   const save=async form=>{setSaving(true);try{if(modal?.rep){const u={...form};if(!form.password)delete u.password;await repsDB.update(modal.rep.id,u);show("Rep updated");}else{await repsDB.create(form);show("Rep created");}setModal(null);reload();}catch(e){show("Error: "+e.message);}setSaving(false);};
+  // Deleting a rep must not leave their ticket allocations stuck at
+  // "Active" — that permanently blocks the event they're on from ever
+  // reaching RCO, since a coordinator has no rep left to close it out.
+  const closeOutAndDelete=async repDbRow=>{
+    try{
+      const inv=await inventoryDB.getByRep(repDbRow.repId);
+      for(const i of inv.filter(x=>x.status==="Active")){await inventoryDB.closeOutRep(i.id);}
+    }catch(e){/* best-effort — still proceed with the delete either way */}
+    await repsDB.delete(repDbRow.id);
+  };
   const rows=filtered.map(r=>[
     <div><p className="font-semibold text-gray-900 text-sm">{r.name}</p><p className="text-xs text-gray-400">{r.university}</p></div>,
     <span className="font-mono text-xs bg-gray-100 px-2 py-0.5 rounded-lg">{r.repId}</span>,
@@ -652,7 +662,7 @@ function AdminReps(){
                     await repsDB.update(r.id,{status:"Active",repId:finalId,ceId:finalId,mustChangePassword:true});
                     show(`${r.name} approved as ${finalId}`);reload();
                   }} className="px-3 py-1.5 text-xs font-semibold rounded-lg text-white" style={{background:NAVY}}>✅ Approve</button>
-                  <button onClick={async()=>{await repsDB.delete(r.id);show("Rep rejected");reload();}} className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-50 text-red-600 hover:bg-red-100">❌ Reject</button>
+                  <button onClick={async()=>{await closeOutAndDelete(r);show("Rep rejected");reload();}} className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-50 text-red-600 hover:bg-red-100">❌ Reject</button>
                 </div>
               </div>
             ))}
@@ -674,7 +684,7 @@ function AdminReps(){
           </div>
         )}
       </Modal>
-      <ConfirmModal isOpen={modal?.type==="delete"} onClose={()=>setModal(null)} onConfirm={async()=>{await repsDB.delete(modal.rep.id);show("Rep deleted");reload();}} title="Delete Rep" message={`Delete ${modal?.rep?.name}?`} confirmLabel="Delete" danger/>
+      <ConfirmModal isOpen={modal?.type==="delete"} onClose={()=>setModal(null)} onConfirm={async()=>{await closeOutAndDelete(modal.rep);show("Rep deleted");reload();}} title="Delete Rep" message={`Delete ${modal?.rep?.name}? Any active ticket allocations will be closed out first so they don't block events from closing.`} confirmLabel="Delete" danger/>
       <Modal isOpen={modal?.type==="changeid"} onClose={()=>setModal(null)} title="Change Rep ID" size="md">
         {modal?.rep&&<ChangeRepIdForm rep={modal.rep} onSave={async(newId)=>{
           setSaving(true);
@@ -1193,13 +1203,13 @@ function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-semibold text-emerald-600">Cash: {fmt.currency(inv.cashCollected)}</span>
-                  {!isClosed&&inv.status==="Active"&&inv.confirmed&&<button onClick={()=>setModal({type:"closeout",inv})} className="px-3 py-1.5 bg-red-50 text-red-600 text-xs font-semibold rounded-lg hover:bg-red-100">Close Out Rep</button>}
+                  {!isClosed&&inv.status==="Active"&&<button onClick={()=>setModal({type:"closeout",inv})} className="px-3 py-1.5 bg-red-50 text-red-600 text-xs font-semibold rounded-lg hover:bg-red-100">Close Out Rep</button>}
                 </div>
               </div>
             );
           })}
           {inventory.length===0&&!il&&<EmptyState icon="🎟️" title="No reps allocated" message="Allocate tickets to get started"/>}
-          {!isClosed&&<button onClick={async()=>{if(!window.confirm("Close out ALL reps for this event?"))return;setSaving("all");try{for(const inv of inventory.filter(i=>i.status==="Active"&&i.confirmed)){await inventoryDB.closeOutRep(inv.id);}await checkAndRecordAllClosedOut();show("All reps closed out!");reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}} className="w-full py-3 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 mt-2" disabled={saving==="all"}>{saving==="all"?<Spinner size="sm"/>:"🔒 Close Out All Reps"}</button>}
+          {!isClosed&&<button onClick={async()=>{if(!window.confirm("Close out ALL reps for this event?"))return;setSaving("all");try{for(const inv of inventory.filter(i=>i.status==="Active")){await inventoryDB.closeOutRep(inv.id);}await checkAndRecordAllClosedOut();show("All reps closed out!");reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}} className="w-full py-3 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 mt-2" disabled={saving==="all"}>{saving==="all"?<Spinner size="sm"/>:"🔒 Close Out All Reps"}</button>}
         </div>
       )}
 
