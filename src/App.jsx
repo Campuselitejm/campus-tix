@@ -404,17 +404,26 @@ function AdminEvents(){
     const allRepsClosedOut=invForEvent.length>0&&invForEvent.every(i=>i.status==="Closed");
     const totalAllocated=invForEvent.reduce((s,i)=>s+i.ticketsAllocated,0);
     const totalRemaining=invForEvent.reduce((s,i)=>s+i.ticketsRemaining,0);
+    const totalSoldInv=invForEvent.reduce((s,i)=>s+i.ticketsSold,0);
+    const activeReps=invForEvent.filter(i=>i.status==="Active");
+    const byRep={};
+    invForEvent.forEach(i=>{if(!byRep[i.repId])byRep[i.repId]={repName:i.repName,sold:0};byRep[i.repId].sold+=i.ticketsSold;});
+    const topRep=Object.values(byRep).sort((a,b)=>b.sold-a.sold)[0]||null;
+    const lastSale=eS.length?eS.reduce((a,b)=>new Date(a.dateSold)>new Date(b.dateSold)?a:b):null;
     const isSoldOut=e.status==="Active"&&totalAllocated>0&&totalRemaining<=0;
     // Priority: admin's formal close-out > coordinator closed out every rep (RCO) > sold out > actual status.
     const displayStatus=e.status==="Closed"?"Closed":allRepsClosedOut?"RCO":isSoldOut?"SoldOut":e.status;
     const badge=<EventStatusBadge status={displayStatus}/>;
+    const activeInfo={ticketsForSale:totalAllocated,ticketsSold:totalSoldInv,ticketsRemaining:totalRemaining,repsSelling:activeReps.length,topRep,lastSale};
     return[
       <div><p className="font-semibold text-sm text-gray-900">{e.name}</p><p className="text-xs text-gray-400">{fmt.date(e.date)}</p></div>,
       <span className="text-sm text-gray-600">{e.venue||"—"}</span>,
       <span className="font-bold text-emerald-600">{fmt.currency(rev)}</span>,
       <span className="text-sm text-blue-600">{fmt.currency(cut)}</span>,
       <span className="text-sm font-bold text-gray-900">{sold}</span>,
-      displayStatus==="RCO"?<button onClick={()=>setModal({type:"closedout-info",event:e})} className="cursor-pointer">{badge}</button>:badge,
+      displayStatus==="RCO"?<button onClick={()=>setModal({type:"closedout-info",event:e})} className="cursor-pointer">{badge}</button>
+        :displayStatus==="Active"?<button onClick={()=>setModal({type:"active-info",event:e,info:activeInfo})} className="cursor-pointer">{badge}</button>
+        :badge,
       <div className="flex gap-1">
         {e.promoterPhone&&<IconTip label="WhatsApp Promoter"><a href={waLink(e.promoterPhone)} target="_blank" rel="noreferrer" className="w-7 h-7 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 text-xs flex items-center justify-center" title="WhatsApp Promoter">📱</a></IconTip>}
         {e.status!=="Closed"&&<IconTip label="Edit"><button onClick={()=>setModal({type:"edit",event:e})} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit">✏️</button></IconTip>}
@@ -484,6 +493,35 @@ function AdminEvents(){
               </div>
               {snap.ticketsAllocated!=null&&snap.ticketsSold!=null&&<p className="text-xs text-gray-400 text-center">{snap.ticketsAllocated-snap.ticketsSold} unsold at close out</p>}
               {!ev.repsClosedOutAt&&<p className="text-xs text-gray-400">All reps show as closed, but no close-out record was captured (this can happen for reps closed out before this feature existed).</p>}
+              <button onClick={()=>setModal(null)} className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Close</button>
+            </div>
+          );
+        })()}
+      </Modal>
+      <Modal isOpen={modal?.type==="active-info"} onClose={()=>setModal(null)} title="Event Activity" size="md">
+        {modal?.event&&modal?.info&&(()=>{
+          const ev=modal.event;const info=modal.info;
+          return(
+            <div className="space-y-4">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+                <p className="text-sm font-bold text-emerald-800">🟢 Active — live sales</p>
+                <p className="text-xs text-emerald-600 mt-1">{ev.name}</p>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">For Sale</p><p className="font-bold text-sm">{info.ticketsForSale}</p></div>
+                <div className="bg-emerald-50 rounded-xl p-3"><p className="text-xs text-gray-500">Sold</p><p className="font-bold text-sm text-emerald-700">{info.ticketsSold}</p></div>
+                <div className={`rounded-xl p-3 ${info.ticketsRemaining<=0?"bg-red-50":"bg-blue-50"}`}><p className="text-xs text-gray-500">Remaining</p><p className={`font-bold text-sm ${info.ticketsRemaining<=0?"text-red-600":"text-blue-700"}`}>{info.ticketsRemaining}</p></div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Reps Selling</p><p className="font-semibold text-sm">{info.repsSelling}</p></div>
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Time of Last Sale</p><p className="font-semibold text-sm">{info.lastSale?fmt.dateTime(info.lastSale.dateSold):"—"}</p></div>
+              </div>
+              <div className="bg-gold-50 rounded-xl p-3" style={{background:'#FFFBEB'}}>
+                <p className="text-xs text-amber-600 font-semibold">🏆 Top Selling Rep</p>
+                {info.topRep?(
+                  <div className="flex justify-between items-center mt-1"><p className="font-bold text-sm text-gray-900">{info.topRep.repName}</p><span className="font-bold text-sm text-amber-700">{info.topRep.sold} tickets</span></div>
+                ):<p className="text-sm text-gray-400 mt-1">No sales yet</p>}
+              </div>
               <button onClick={()=>setModal(null)} className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Close</button>
             </div>
           );
