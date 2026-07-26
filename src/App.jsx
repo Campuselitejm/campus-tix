@@ -55,7 +55,7 @@ function Spinner({size="md"}){return <div className={`${size==="sm"?"w-4 h-4 bor
 function Toast({message,visible}){if(!visible)return null;return <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 text-white px-6 py-3 rounded-2xl shadow-xl flex items-center gap-2 text-sm font-semibold" style={{background:NAVY}}>✓ {message}</div>;}
 function Badge({label,type="default"}){const S={success:"bg-emerald-50 text-emerald-700 border-emerald-200",danger:"bg-red-50 text-red-700 border-red-200",warning:"bg-amber-50 text-amber-700 border-amber-200",info:"bg-blue-50 text-blue-700 border-blue-200",default:"bg-gray-100 text-gray-600 border-gray-200",gold:"bg-yellow-50 text-yellow-700 border-yellow-200",purple:"bg-purple-50 text-purple-700 border-purple-200"};return <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold border ${S[type]||S.default}`}>{label}</span>;}
 function CEBadge({status}){if(status==="Paid")return <Badge label="✅ Paid" type="success"/>;if(status==="Due")return <Badge label="🔴 Due" type="danger"/>;return <Badge label="⏳ Pending" type="warning"/>;}
-function EventStatusBadge({status}){if(status==="ClosedOut")return <Badge label="🔒 Closed Out" type="purple"/>;if(status==="Active")return <Badge label="🟢 Active" type="success"/>;if(status==="Closed")return <Badge label="🔒 Closed" type="danger"/>;return <Badge label="📝 Draft" type="default"/>;}
+function EventStatusBadge({status}){if(status==="RCO")return <Badge label="🔒 RCO" type="purple"/>;if(status==="SoldOut")return <Badge label="🎟️ Sold Out" type="warning"/>;if(status==="Active")return <Badge label="🟢 Active" type="success"/>;if(status==="Closed")return <Badge label="🔒 Closed" type="danger"/>;return <Badge label="📝 Draft" type="default"/>;}
 // Small hover label for icon-only buttons — wraps a button/link and shows its
 // name above it on hover (native `title` tooltips are inconsistent/slow).
 function IconTip({label,children}){return <div className="relative inline-flex group/tip">{children}<span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-gray-900 px-2 py-1 text-[10px] font-semibold text-white opacity-0 group-hover/tip:opacity-100 transition-opacity z-50">{label}</span></div>;}
@@ -402,7 +402,11 @@ function AdminEvents(){
     const cut=rev*e.commissionRate;
     const invForEvent=inventory.filter(i=>i.eventId===e.id);
     const allRepsClosedOut=invForEvent.length>0&&invForEvent.every(i=>i.status==="Closed");
-    const displayStatus=e.status==="Closed"?"Closed":(allRepsClosedOut?"ClosedOut":e.status);
+    const totalAllocated=invForEvent.reduce((s,i)=>s+i.ticketsAllocated,0);
+    const totalRemaining=invForEvent.reduce((s,i)=>s+i.ticketsRemaining,0);
+    const isSoldOut=e.status==="Active"&&totalAllocated>0&&totalRemaining<=0;
+    // Priority: admin's formal close-out > coordinator closed out every rep (RCO) > sold out > actual status.
+    const displayStatus=e.status==="Closed"?"Closed":allRepsClosedOut?"RCO":isSoldOut?"SoldOut":e.status;
     const badge=<EventStatusBadge status={displayStatus}/>;
     return[
       <div><p className="font-semibold text-sm text-gray-900">{e.name}</p><p className="text-xs text-gray-400">{fmt.date(e.date)}</p></div>,
@@ -410,7 +414,7 @@ function AdminEvents(){
       <span className="font-bold text-emerald-600">{fmt.currency(rev)}</span>,
       <span className="text-sm text-blue-600">{fmt.currency(cut)}</span>,
       <span className="text-sm font-bold text-gray-900">{sold}</span>,
-      displayStatus==="ClosedOut"?<button onClick={()=>setModal({type:"closedout-info",event:e})} className="cursor-pointer">{badge}</button>:badge,
+      displayStatus==="RCO"?<button onClick={()=>setModal({type:"closedout-info",event:e})} className="cursor-pointer">{badge}</button>:badge,
       <div className="flex gap-1">
         {e.promoterPhone&&<IconTip label="WhatsApp Promoter"><a href={waLink(e.promoterPhone)} target="_blank" rel="noreferrer" className="w-7 h-7 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 text-xs flex items-center justify-center" title="WhatsApp Promoter">📱</a></IconTip>}
         {e.status!=="Closed"&&<IconTip label="Edit"><button onClick={()=>setModal({type:"edit",event:e})} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit">✏️</button></IconTip>}
@@ -452,7 +456,7 @@ function AdminEvents(){
       <Modal isOpen={modal?.type==="tickets"} onClose={()=>setModal(null)} title="Manage Ticket Types" size="lg">
         {modal?.event&&<TicketTypesManager event={modal.event} onClose={()=>setModal(null)}/>}
       </Modal>
-      <Modal isOpen={modal?.type==="closedout-info"} onClose={()=>setModal(null)} title="Closed Out" size="md">
+      <Modal isOpen={modal?.type==="closedout-info"} onClose={()=>setModal(null)} title="RCO — Reps Closed Out" size="md">
         {modal?.event&&(()=>{
           const ev=modal.event;
           const snap=ev.repsClosedOutSnapshot||{};
