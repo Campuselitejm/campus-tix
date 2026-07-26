@@ -55,7 +55,10 @@ function Spinner({size="md"}){return <div className={`${size==="sm"?"w-4 h-4 bor
 function Toast({message,visible}){if(!visible)return null;return <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 text-white px-6 py-3 rounded-2xl shadow-xl flex items-center gap-2 text-sm font-semibold" style={{background:NAVY}}>✓ {message}</div>;}
 function Badge({label,type="default"}){const S={success:"bg-emerald-50 text-emerald-700 border-emerald-200",danger:"bg-red-50 text-red-700 border-red-200",warning:"bg-amber-50 text-amber-700 border-amber-200",info:"bg-blue-50 text-blue-700 border-blue-200",default:"bg-gray-100 text-gray-600 border-gray-200",gold:"bg-yellow-50 text-yellow-700 border-yellow-200",purple:"bg-purple-50 text-purple-700 border-purple-200"};return <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold border ${S[type]||S.default}`}>{label}</span>;}
 function CEBadge({status}){if(status==="Paid")return <Badge label="✅ Paid" type="success"/>;if(status==="Due")return <Badge label="🔴 Due" type="danger"/>;return <Badge label="⏳ Pending" type="warning"/>;}
-function EventStatusBadge({status}){if(status==="Active")return <Badge label="🟢 Active" type="success"/>;if(status==="Closed")return <Badge label="🔒 Closed" type="danger"/>;return <Badge label="📝 Draft" type="default"/>;}
+function EventStatusBadge({status}){if(status==="ClosedOut")return <Badge label="🔒 Closed Out" type="purple"/>;if(status==="Active")return <Badge label="🟢 Active" type="success"/>;if(status==="Closed")return <Badge label="🔒 Closed" type="danger"/>;return <Badge label="📝 Draft" type="default"/>;}
+// Small hover label for icon-only buttons — wraps a button/link and shows its
+// name above it on hover (native `title` tooltips are inconsistent/slow).
+function IconTip({label,children}){return <div className="relative inline-flex group/tip">{children}<span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-gray-900 px-2 py-1 text-[10px] font-semibold text-white opacity-0 group-hover/tip:opacity-100 transition-opacity z-50">{label}</span></div>;}
 const iCls="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 bg-white";
 const iStyle={outline:'none'};
 function FF({label,required,error,children,hint}){return(<div>{label&&<label className="block text-sm font-semibold text-gray-700 mb-1.5">{label}{required&&<span className="text-red-500 ml-1">*</span>}</label>}{children}{hint&&<p className="text-xs text-gray-400 mt-1">{hint}</p>}{error&&<p className="text-xs text-red-500 mt-1">{error}</p>}</div>);}
@@ -385,6 +388,7 @@ function AdminEvents(){
   const{data:events=[],loading,reload}=useAsync(()=>eventsDB.getAll());
   const{data:sales=[]}=useAsync(()=>salesDB.getAll());
   const{data:coordinators=[]}=useAsync(()=>coordinatorsDB.getAll());
+  const{data:inventory=[]}=useAsync(()=>inventoryDB.getAll());
   const[modal,setModal]=useState(null);const[saving,setSaving]=useState(false);
   const[search,setSearch]=useState("");
   const{toast,show}=useToast();
@@ -396,20 +400,24 @@ function AdminEvents(){
     const rev=eS.reduce((s,x)=>s+x.totalValue,0);
     const sold=eS.reduce((s,x)=>s+(x.quantitySold||0),0);
     const cut=rev*e.commissionRate;
+    const invForEvent=inventory.filter(i=>i.eventId===e.id);
+    const allRepsClosedOut=invForEvent.length>0&&invForEvent.every(i=>i.status==="Closed");
+    const displayStatus=e.status==="Closed"?"Closed":(allRepsClosedOut?"ClosedOut":e.status);
+    const badge=<EventStatusBadge status={displayStatus}/>;
     return[
       <div><p className="font-semibold text-sm text-gray-900">{e.name}</p><p className="text-xs text-gray-400">{fmt.date(e.date)}</p></div>,
       <span className="text-sm text-gray-600">{e.venue||"—"}</span>,
       <span className="font-bold text-emerald-600">{fmt.currency(rev)}</span>,
       <span className="text-sm text-blue-600">{fmt.currency(cut)}</span>,
       <span className="text-sm font-bold text-gray-900">{sold}</span>,
-      <EventStatusBadge status={e.status}/>,
+      displayStatus==="ClosedOut"?<button onClick={()=>setModal({type:"closedout-info",event:e})} className="cursor-pointer">{badge}</button>:badge,
       <div className="flex gap-1">
-        {e.promoterPhone&&<a href={waLink(e.promoterPhone)} target="_blank" rel="noreferrer" className="w-7 h-7 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 text-xs flex items-center justify-center" title="WhatsApp Promoter">📱</a>}
-        {e.status!=="Closed"&&<button onClick={()=>setModal({type:"edit",event:e})} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit">✏️</button>}
-        {e.status!=="Closed"&&<button onClick={()=>setModal({type:"tickets",event:e})} className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 hover:bg-purple-100 text-xs flex items-center justify-center" title="Ticket Types">🎟️</button>}
-        {e.status==="Draft"&&<button onClick={async()=>{await eventsDB.update(e.id,{status:"Active"});show("Event activated");reload();}} className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 text-xs flex items-center justify-center" title="Activate">▶️</button>}
-        {e.status==="Active"&&<button onClick={()=>setModal({type:"closeout",event:e})} className="w-7 h-7 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs flex items-center justify-center" title="Close Out">🔒</button>}
-        <button onClick={()=>setModal({type:"detail",event:e,sales:eS})} className="w-7 h-7 rounded-lg bg-gray-50 text-gray-600 hover:bg-gray-100 text-xs flex items-center justify-center" title="View">👁️</button>
+        {e.promoterPhone&&<IconTip label="WhatsApp Promoter"><a href={waLink(e.promoterPhone)} target="_blank" rel="noreferrer" className="w-7 h-7 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 text-xs flex items-center justify-center" title="WhatsApp Promoter">📱</a></IconTip>}
+        {e.status!=="Closed"&&<IconTip label="Edit"><button onClick={()=>setModal({type:"edit",event:e})} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs flex items-center justify-center" title="Edit">✏️</button></IconTip>}
+        {e.status!=="Closed"&&<IconTip label="Ticket Types"><button onClick={()=>setModal({type:"tickets",event:e})} className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 hover:bg-purple-100 text-xs flex items-center justify-center" title="Ticket Types">🎟️</button></IconTip>}
+        {e.status==="Draft"&&<IconTip label="Activate"><button onClick={async()=>{await eventsDB.update(e.id,{status:"Active"});show("Event activated");reload();}} className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 text-xs flex items-center justify-center" title="Activate">▶️</button></IconTip>}
+        {e.status==="Active"&&<IconTip label="Close Out"><button onClick={()=>setModal({type:"closeout",event:e})} className="w-7 h-7 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs flex items-center justify-center" title="Close Out">🔒</button></IconTip>}
+        <IconTip label="View"><button onClick={()=>setModal({type:"detail",event:e,sales:eS})} className="w-7 h-7 rounded-lg bg-gray-50 text-gray-600 hover:bg-gray-100 text-xs flex items-center justify-center" title="View">👁️</button></IconTip>
       </div>
     ];
   });
@@ -443,6 +451,35 @@ function AdminEvents(){
       </Modal>
       <Modal isOpen={modal?.type==="tickets"} onClose={()=>setModal(null)} title="Manage Ticket Types" size="lg">
         {modal?.event&&<TicketTypesManager event={modal.event} onClose={()=>setModal(null)}/>}
+      </Modal>
+      <Modal isOpen={modal?.type==="closedout-info"} onClose={()=>setModal(null)} title="Closed Out" size="md">
+        {modal?.event&&(()=>{
+          const ev=modal.event;
+          const snap=ev.repsClosedOutSnapshot||{};
+          return(
+            <div className="space-y-4">
+              <div className="bg-purple-50 border border-purple-200 rounded-xl p-4">
+                <p className="text-sm font-bold text-purple-800">🔒 All reps closed out</p>
+                <p className="text-xs text-purple-600 mt-1">{ev.name}</p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Closed Out By</p><p className="font-semibold text-sm">{ev.repsClosedOutBy||"—"}</p></div>
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Date & Time</p><p className="font-semibold text-sm">{fmt.dateTime(ev.repsClosedOutAt)}</p></div>
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Reps Closed Out</p><p className="font-semibold text-sm">{ev.repsClosedOutCount??"—"}</p></div>
+                <div className="bg-gray-50 rounded-xl p-3"><p className="text-xs text-gray-500">Sales at Close Out</p><p className="font-semibold text-sm">{snap.salesCount??"—"} sales</p></div>
+              </div>
+              <p className="text-sm font-bold text-gray-700">Sales Snapshot (at the moment of close out)</p>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="bg-emerald-50 rounded-xl p-3"><p className="text-xs text-gray-500">Gross</p><p className="font-bold text-sm text-emerald-700">{fmt.currency(snap.gross||0)}</p></div>
+                <div className="bg-amber-50 rounded-xl p-3"><p className="text-xs text-gray-500">Refunded</p><p className="font-bold text-sm text-amber-700">{fmt.currency(snap.refunded||0)}</p></div>
+                <div className="bg-blue-50 rounded-xl p-3"><p className="text-xs text-gray-500">Net</p><p className="font-bold text-sm text-blue-700">{fmt.currency(snap.net||0)}</p></div>
+              </div>
+              <div className="bg-gray-50 rounded-xl p-3 flex justify-between items-center"><span className="text-xs text-gray-500">Tickets Sold at Close Out</span><span className="font-bold text-sm">{snap.ticketsSold??"—"}</span></div>
+              {!ev.repsClosedOutAt&&<p className="text-xs text-gray-400">All reps show as closed, but no close-out record was captured (this can happen for reps closed out before this feature existed).</p>}
+              <button onClick={()=>setModal(null)} className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Close</button>
+            </div>
+          );
+        })()}
       </Modal>
       <Toast message={toast.message} visible={toast.visible}/>
     </div>
@@ -1088,6 +1125,27 @@ function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
   const grossAmount=sales.filter(s=>s.status!=="cancelled").reduce((s,x)=>s+x.totalValue,0);
   const refundedAmount=refundedSales.reduce((s,x)=>s+x.totalValue,0);
   const weeklyData=()=>{const m={};netSales.forEach(s=>{const k=`Week ${s.weekNumber}`;if(!m[k])m[k]={week:k,sales:0,tickets:0,revenue:0};m[k].sales++;m[k].tickets+=s.quantitySold;m[k].revenue+=s.totalValue;});return Object.values(m).sort((a,b)=>a.week.localeCompare(b.week));};
+  // Records who/when/how-many + a sales snapshot the moment every rep on
+  // this event ends up Closed, however that happened (bulk button or the
+  // last individual rep close-out) — powers the admin "Closed Out" modal.
+  const checkAndRecordAllClosedOut=async()=>{
+    try{
+      const freshInv=await inventoryDB.getByEvent(event.id);
+      const allClosed=freshInv.length>0&&freshInv.every(i=>i.status==="Closed");
+      if(allClosed&&!event.repsClosedOutAt){
+        const freshSales=await salesDB.getForCoordinatorEvent(coordToken,event.id);
+        const net=freshSales.filter(s=>s.status!=="refunded"&&s.status!=="cancelled");
+        const gross=freshSales.filter(s=>s.status!=="cancelled").reduce((s,x)=>s+x.totalValue,0);
+        const refunded=freshSales.filter(s=>s.status==="refunded").reduce((s,x)=>s+x.totalValue,0);
+        await eventsDB.update(event.id,{
+          repsClosedOutAt:new Date().toISOString(),
+          repsClosedOutBy:coordName,
+          repsClosedOutCount:freshInv.length,
+          repsClosedOutSnapshot:{gross,refunded,net:net.reduce((s,x)=>s+x.totalValue,0),ticketsSold:net.reduce((s,x)=>s+x.quantitySold,0),salesCount:freshSales.length},
+        });
+      }
+    }catch(e){/* best-effort record — never block the actual close-out on this */}
+  };
   const TABS=["reps","sales","returns","cepoints","reconciliation"];
   const TLABELS={reps:"Reps",sales:"Sales",returns:"Returns",cepoints:"CE Points",reconciliation:"Reconciliation"};
   return(
@@ -1137,7 +1195,7 @@ function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
             );
           })}
           {inventory.length===0&&!il&&<EmptyState icon="🎟️" title="No reps allocated" message="Allocate tickets to get started"/>}
-          {!isClosed&&<button onClick={async()=>{if(!window.confirm("Close out ALL reps for this event?"))return;setSaving("all");try{for(const inv of inventory.filter(i=>i.status==="Active"&&i.confirmed)){await inventoryDB.closeOutRep(inv.id);}show("All reps closed out!");reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}} className="w-full py-3 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 mt-2" disabled={saving==="all"}>{saving==="all"?<Spinner size="sm"/>:"🔒 Close Out All Reps"}</button>}
+          {!isClosed&&<button onClick={async()=>{if(!window.confirm("Close out ALL reps for this event?"))return;setSaving("all");try{for(const inv of inventory.filter(i=>i.status==="Active"&&i.confirmed)){await inventoryDB.closeOutRep(inv.id);}await checkAndRecordAllClosedOut();show("All reps closed out!");reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}} className="w-full py-3 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 mt-2" disabled={saving==="all"}>{saving==="all"?<Spinner size="sm"/>:"🔒 Close Out All Reps"}</button>}
         </div>
       )}
 
@@ -1233,7 +1291,7 @@ function CoordEventDetail({event,coordId,coordName,coordToken,onBack}){
       </Modal>
 
       <Modal isOpen={modal?.type==="closeout"} onClose={()=>setModal(null)} title={`Close Out: ${modal?.inv?.repName}`} size="sm">
-        {modal?.inv&&<div className="space-y-4"><div className="bg-amber-50 border border-amber-200 rounded-xl p-3"><p className="text-sm font-semibold text-amber-800">This will close out {modal.inv.repName}</p><p className="text-xs text-amber-600 mt-1">Remaining {modal.inv.ticketsRemaining} tickets will be recorded as returned. CE points will become Due.</p></div><div className="flex gap-3"><button onClick={()=>setModal(null)} className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Cancel</button><PBtn variant="danger" className="flex-1" loading={saving==="co"} onClick={async()=>{setSaving("co");try{await inventoryDB.closeOutRep(modal.inv.id);show("Rep closed out!");setModal(null);reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}}>Close Out Rep</PBtn></div></div>}
+        {modal?.inv&&<div className="space-y-4"><div className="bg-amber-50 border border-amber-200 rounded-xl p-3"><p className="text-sm font-semibold text-amber-800">This will close out {modal.inv.repName}</p><p className="text-xs text-amber-600 mt-1">Remaining {modal.inv.ticketsRemaining} tickets will be recorded as returned. CE points will become Due.</p></div><div className="flex gap-3"><button onClick={()=>setModal(null)} className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700">Cancel</button><PBtn variant="danger" className="flex-1" loading={saving==="co"} onClick={async()=>{setSaving("co");try{await inventoryDB.closeOutRep(modal.inv.id);await checkAndRecordAllClosedOut();show("Rep closed out!");setModal(null);reloadInv();reloadCE();}catch(e){show("Error: "+e.message);}setSaving(null);}}>Close Out Rep</PBtn></div></div>}
       </Modal>
 
       <Modal isOpen={modal?.type==="reassign"} onClose={()=>setModal(null)} title="Reassign Returned Tickets" size="sm">
